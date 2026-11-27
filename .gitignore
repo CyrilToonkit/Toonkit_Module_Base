@@ -3,3 +3,6 @@
 Preferences
 ShotgunEngine
 /Maya/scripts/qtpy/tests
+*.suo
+*.db
+*.sqlite
