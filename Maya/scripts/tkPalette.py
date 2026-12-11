@@ -57,6 +57,14 @@ def to0_255(inColor):
 def to0_1(inColor):
     return (float(inColor[0]) / 255.0, float(inColor[1]) / 255.0, float(inColor[2]) / 255.0)
 
+COLOR_ATTRS = ["color", "baseColor"]
+def getColorAttribute(inShader):
+    for colorAttr in COLOR_ATTRS:
+        if mc.attributeQuery(colorAttr, node=inShader, exists=True):
+            return inShader + "." + colorAttr
+
+    mc.error("Can't get color attribute for shader " + inShader)
+
 def assignShader(inMaterial, inObj, inSG=None, inFaces=None):
     #print "assignShader(%s, %s, %s, %s)" % (str(inMaterial), str(inObj), str(inSG), str(inMultiUVs))
     #return None
@@ -218,7 +226,7 @@ def assignColor(inMesh, inColor, inFaces=None, inAddToDict=True):
 
     if not mc.objExists(shaderName):
         mc.shadingNode("lambert", asShader=True, name=shaderName)
-        mc.setAttr(shaderName + ".color", *[i / 255.0 for i in inColor])
+        mc.setAttr(getColorAttribute(shaderName), *[i / 255.0 for i in inColor])
 
     assignShader(shaderName, inMesh, inFaces=inFaces)
 
@@ -247,16 +255,17 @@ def addColorSwitch(inMesh, inColor, inFaces=None, inAttr=None, inAttrName="color
         inAttr = inMeshNode.attr(inAttrName)
 
     for shader in shaders:
-        if len(mc.listConnections(shader + ".color") or []) > 0 or len(mc.listConnections(shader + ".colorR") or []) > 0:
+        colorAttr = getColorAttribute(shader)
+        if len(mc.listConnections(colorAttr) or []) > 0 or len(mc.listConnections(colorAttr+"R") or []) > 0:
             continue
 
-        oldColor = to0_255(mc.getAttr(shader + ".color")[0])
+        oldColor = to0_255(mc.getAttr(getColorAttribute(shader))[0])
         if not oldColor in oldColors:
             oldColors[oldColor] = tkn.condition(inAttr, 1, inAttrTrue=to0_1(inColor), inAttrFalse=to0_1(oldColor))
 
-        mc.connectAttr(tkn.add(oldColors[oldColor].children()[0], 0).name(), shader + ".colorR")
-        mc.connectAttr(tkn.add(oldColors[oldColor].children()[1], 0).name(), shader + ".colorG")
-        mc.connectAttr(tkn.add(oldColors[oldColor].children()[2], 0).name(), shader + ".colorB")
+        mc.connectAttr(tkn.add(oldColors[oldColor].children()[0], 0).name(), colorAttr+"R")
+        mc.connectAttr(tkn.add(oldColors[oldColor].children()[1], 0).name(), colorAttr+"G")
+        mc.connectAttr(tkn.add(oldColors[oldColor].children()[2], 0).name(), colorAttr+"B")
         
     return inAttr
 
@@ -284,6 +293,7 @@ def addColor(rgb, sel):
     if not rgb in PREVIZ_COLORS:
         PREVIZ_COLORS[rgb] = []
 
+    pb = tkc.TimedProgressBar(len(selection), "Assign colors")
     for selObj in selection:
         assignColor(selObj, rgb, object_faces.get(selObj))
 
@@ -291,8 +301,12 @@ def addColor(rgb, sel):
 
         if EXCLUDED_COLOR in PREVIZ_COLORS and selObj in PREVIZ_COLORS[EXCLUDED_COLOR]:
             PREVIZ_COLORS[EXCLUDED_COLOR].remove(selObj)
+        
+        pb.step()
+    pb.endProgress()
 
     getFromScene(True)
+    
 
 def setColors(inSwitch=False):
 
@@ -306,7 +320,7 @@ def setColors(inSwitch=False):
         mc.control("palProgressBar", edit=True, visible=True)
         gMainProgressBar = "palProgressBar"
     else:
-        gMainProgressBar = mc.mel.eval('$tmp = $gMainProgressBar')
+        gMainProgressBar = mel.eval('$tmp = $gMainProgressBar')
 
     switchAttr = None
 
@@ -388,20 +402,24 @@ def getFromScene(inManagedOnly=False):
     PREVIZ_COLORS = {}
 
     meshes = pc.ls(type="mesh")
-
+    
+    pb = tkc.TimedProgressBar(len(meshes), "Update colors from scene")
     for mesh in meshes:
         if mesh.intermediateObject.get():
+            pb.step()
             continue
 
         shortName = mesh.getParent().name().split(":")[-1]
 
         if inManagedOnly and not shortName in managed:
+            pb.step()
             continue
 
         if shortName in excluded:
             if not EXCLUDED_COLOR in PREVIZ_COLORS:
                 PREVIZ_COLORS[EXCLUDED_COLOR] = []
             PREVIZ_COLORS[EXCLUDED_COLOR].append(shortName)
+            pb.step()
             continue
 
         shaders = getShaders(mesh.name(), False)
@@ -412,24 +430,29 @@ def getFromScene(inManagedOnly=False):
                     faces = getShaderFaces(mesh.name(), shader)
                     if len(faces) == 0:
                         mc.warning("Can't get shader faces from {0} on {1}".format(shader, mesh.name()))
+                        pb.step()
                         continue
-                    color = to0_255(mc.getAttr(shader + ".color")[0])
+                    color = to0_255(mc.getAttr(getColorAttribute(shader))[0])
                     if not color in PREVIZ_COLORS:
                         PREVIZ_COLORS[color] = []
 
                     PREVIZ_COLORS[color].append("{0}.{1}".format(shortName, ";".join(faces)))
             else:
                 shader = shaders[0]
-                color = to0_255(mc.getAttr(shader + ".color")[0])
+                color = to0_255(mc.getAttr(getColorAttribute(shader))[0])
                 if not color in PREVIZ_COLORS:
                     PREVIZ_COLORS[color] = []
 
                 PREVIZ_COLORS[color].append(shortName)
         else:
             mc.warning("Can't get any shader from {0} !".format(mesh.name()))
+        
+        pb.step()
 
     initUI()
     tkc.deleteUnusedNodes()
+
+    pb.endProgress()
 
 def palNewClick(*args):
     sel = mc.ls(sl=True)
@@ -550,9 +573,12 @@ def palApplyClick(*args):
     color = eval("("+sel[0].split(" : ")[0]+")")
     #rawObjects = sel[0].split(" : ")[1].split(",")
 
+    pb = tkc.TimedProgressBar(len(selection), "Assign colors")
     for selObj in selection:
         assignColor(selObj, color, object_faces.get(selObj))
+        pb.step()
 
+    pb.endProgress()
     getFromScene(True)
 
 def palTodoChanged(*args):
@@ -624,6 +650,23 @@ def palGetFromSceneClick(*args):
 def palRefreshClick(*args):
     initUI()
 
+def getShaderItemName(shd_color, meshes):
+    return "{0},{1},{2} : {3}".format(shd_color[0], shd_color[1], shd_color[2], ",".join(meshes))
+
+def palRevealShader(*args):
+
+    sel = mc.ls(sl=True)
+    assert len(sel) > 0 and len(mc.listRelatives(sel[0], shapes=True)) > 0, "Please select a mesh to reveal the shader from !"
+
+    rawSel = mc.textScrollList("tkPalManagedLB", query=True, selectItem=True)
+
+    print("rawSel",rawSel)
+
+    currentShaders = getShaders(sel[0])
+
+    for currentShader in currentShaders:
+        pass
+
 def connectControls():
     mc.button("tkPalLoadBT", edit=True, c=palLoadClick)
     mc.button("tkPalSaveBT", edit=True, c=palSaveClick)
@@ -660,7 +703,7 @@ def initUI(*args):
         if shd_color[0] == -1:
             continue
 
-        mc.textScrollList("tkPalManagedLB", edit=True, append="{0},{1},{2} : {3}".format(shd_color[0], shd_color[1], shd_color[2], ",".join(meshes)))
+        mc.textScrollList("tkPalManagedLB", edit=True, append=getShaderItemName(shd_color, meshes))
         for mesh in meshes:
             for meshT in meshesT:
                 if meshT.split(":")[-1] == mesh.split(".")[0]:
