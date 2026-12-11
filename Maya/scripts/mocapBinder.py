@@ -313,6 +313,12 @@ neutralPose["Hips"]["tz"] = 0.0
 
 DEFINITIONS["default"] = {"def":skeleton, "pose":neutralPose}
 
+#Add a default definition with "MayaHIK_" prefix added
+MayaHIK_skeleton = {"MayaHIK_" + node:i for i, node in enumerate(MAYA_SKELETON)}
+MayaHIK_neutralPose = {"MayaHIK_" + key:value.copy() for key, value in neutralPose.items()}
+
+DEFINITIONS["Maya_HIK"] = {"def":MayaHIK_skeleton, "pose":MayaHIK_neutralPose}
+
 ###################### Axis Integration ###############################
 
 # create the HumanIK in the mocap skeleton.
@@ -475,13 +481,18 @@ def align_arms_in_tpose(inRigNamespace = "::", unit_conversion=DEFAULT_UNIT_CONV
     for armElems, rot in    (((inRigNamespace+prefix+"LeftArm", inRigNamespace+prefix+"LeftForeArm", inRigNamespace+prefix+"LeftHand"), left_arm_rotation_matrix), 
                             ((inRigNamespace+prefix+"RightArm", inRigNamespace+prefix+"RightForeArm", inRigNamespace+prefix+"RightHand"), right_arm_rotation_matrix)):
         for armElem in armElems:
-            translation = cmds.xform(armElem, query=True, translation=True, worldSpace=True)
+            if not cmds.objExists(armElem):
+                print ("Arm joint not found, skipping align: {}".format(armElem))
+                continue
+                
+            
+                translation = cmds.xform(armElem, query=True, translation=True, worldSpace=True)
 
-            cmds.xform(
-                armElem,
-                matrix=rot + [i * unit_conversion for i in translation] + [1.0],
-                worldSpace=True
-            )
+                cmds.xform(
+                    armElem,
+                    matrix=rot + [i * unit_conversion for i in translation] + [1.0],
+                    worldSpace=True
+                )
 
     return True
 
@@ -584,6 +595,16 @@ def align_legs_tpose(inRigNamespace="::", unit_conversion=DEFAULT_UNIT_CONVERSIO
         0.0, 1.0, 0.0, 0.0,
         0.0, 0.0, 1.0, 0.0,
     ]
+
+    if not (cmds.objExists(inRigNamespace+prefix+"LeftFoot") and
+            cmds.objExists(inRigNamespace+prefix+"RightFoot") and
+            cmds.objExists(inRigNamespace+prefix+"LeftUpLeg") and
+            cmds.objExists(inRigNamespace+prefix+"RightUpLeg") and
+            cmds.objExists(inRigNamespace+prefix+"LeftLeg") and
+            cmds.objExists(inRigNamespace+prefix+"RightLeg")
+        ):
+        print ("Leg joints not found, skipping align")
+        return False
 
     # determine foot rotation while keeping current "tilt"
     mat = cmds.xform(inRigNamespace+prefix+"LeftFoot", query=True, matrix=True, worldSpace=True)
@@ -906,7 +927,7 @@ def poleMatcher(*args):
 
     return target.name()
 
-def mocapPreBind(ns="", rigRoot = "Local_SRT"):
+def mocapPreBind(ns="", rigRoot = "Local_SRT", inTemplate={}):
     if not cmds.objExists(rigRoot):
         rigRoots = cmds.ls("*:"+rigRoot)
         if len(rigRoots) > 0:
@@ -940,7 +961,7 @@ def mocapPreBind(ns="", rigRoot = "Local_SRT"):
 
     #Add objects used as helpers
     # Move a bit the pole vector to compance hyper extantion to mocap bone
-    refObj = PREFIX + "LeftLeg"
+    refObj = inTemplate.get("Left_Leg_FK_2", [PREFIX + "LeftLeg"])[0]
     transform = [0, 0, 1.5*UNITSCALE]
     obj = tkc.createRigObject(tkc.getNode(ns + refObj), name="$refObject_poleHelper", type="Group", mode="child", match=True)
     obj.t.set(transform)
@@ -948,7 +969,7 @@ def mocapPreBind(ns="", rigRoot = "Local_SRT"):
     for channel in tkc.CHANNELS:
         obj.attr(channel).setLocked(True)
 
-    refObj = PREFIX + "RightLeg"
+    refObj = inTemplate.get("Right_Leg_FK_2", [PREFIX + "RightLeg"])[0]
     transform = [0, 0, 1.5*UNITSCALE]
     obj = tkc.createRigObject(tkc.getNode(ns + refObj), name="$refObject_poleHelper", type="Group", mode="child", match=True)
     obj.t.set(transform)
@@ -956,7 +977,7 @@ def mocapPreBind(ns="", rigRoot = "Local_SRT"):
     for channel in tkc.CHANNELS:
         obj.attr(channel).setLocked(True)
 
-    refObj = PREFIX + "LeftForeArm"
+    refObj = inTemplate.get("Left_Arm_FK_2", [PREFIX + "LeftForeArm"])[0]
     transform = [0, 0, -1.5*UNITSCALE]
     obj = tkc.createRigObject(tkc.getNode(ns + refObj), name="$refObject_poleHelper", type="Group", mode="child", match=True)
     obj.t.set(transform)
@@ -964,7 +985,7 @@ def mocapPreBind(ns="", rigRoot = "Local_SRT"):
     for channel in tkc.CHANNELS:
         obj.attr(channel).setLocked(True)
 
-    refObj = PREFIX + "RightForeArm"
+    refObj = inTemplate.get("Right_Arm_FK_2", [PREFIX + "RightForeArm"])[0]
     transform = [0, 0, -1.5*UNITSCALE]
     obj = tkc.createRigObject(tkc.getNode(ns + refObj), name="$refObject_poleHelper", type="Group", mode="child", match=True)
     obj.t.set(transform)
@@ -1045,7 +1066,13 @@ def injectControlLayer(inCLRootName, inRigRootName, inTemplate, inAttrHolder=Non
 
                     constrainedAttrs.append(channelNode)
 
-                tkc.constrain(rigNode, templateNode, "Pose", True)
+                cns = tkc.constrain(rigNode, templateNode, "Pose", True)
+                #If we have unexpose channels, disconnect them from the constraint
+                for channel in tkc.CHANNELS:
+                    if not pc.getAttr(rigNode + "." + channel, keyable=True):
+                        cons = pc.listConnections(rigNode + "." + channel, source=True, destination=False, plugs=True)
+                        for con in cons:
+                            pc.disconnectAttr(con, rigNode + "." + channel)
             else:
                 tkRig.createControlLayer(pc.PyNode(templateObj), pc.PyNode(rigObj), connectionData[1], connectionData[2], localOnly, inAttrHolder, inAttrName, globalAttr)
 
@@ -1167,7 +1194,7 @@ def bakeControls(inNS="", inStart=None, inEnd=None):
 
     tkRig.loadPoseInPlace(joints)
 
-def orientSkeletal(inMocapSet = "Mocap_set", prefix = PREFIX, world_Preset = WORLD_PRESET, presets=None, inRootJoint=None, inRigNs= "::"):
+def orientSkeletal(inMocapSet = "Mocap_set", prefix = PREFIX, world_Preset = WORLD_PRESET, presets=None, inRootJoint=None, inRigNs= "::", inIdentity=True):
 
     mocap_set = tkc.getNode(inRigNs+inMocapSet)
     cons = None
@@ -1176,9 +1203,9 @@ def orientSkeletal(inMocapSet = "Mocap_set", prefix = PREFIX, world_Preset = WOR
         cons = tkc.getNodeConnections(mocap_set, "linearValues", "angularValues",inSource=False, inDestination=True, inDisconnect=True)
 
     for preset in presets:
-        tkj.writePreset(pc.PyNode(inRigNs+preset[0]), **preset[1])
+        tkj.writePreset(pc.PyNode(inRigNs + preset[0]), **preset[1])
 
-    tkj.orientJointPreset(pc.PyNode(inRigNs+prefix + inRootJoint), world_Preset, inIdentity=True)
+    tkj.orientJointPreset(pc.PyNode(inRigNs + inRootJoint), world_Preset, inIdentity=inIdentity)
 
     if not cons is None:
         tkc.setNodeConnections(cons, inSetBefore=True)
@@ -1288,7 +1315,7 @@ def updateCharacterization(inPrefix=PREFIX, inPosePreset= "posePreset"):
     else:
         pc.warning("Can't find a 'HIKCharacterNode' ending with 'HIK' !")
 
-def integrateMocap(inMocapPath, inTemplate, inPresets, inAdditionalMatchers=None, inRootJoint="Hips"):
+def integrateMocap(inMocapPath, inTemplate, inPresets, inAdditionalMatchers=None, inRootJoint="Hips", inIdentity=True):
     namespace = ":".join(tkc.getNode("::Visibilities").name().split(":")[:-1])
     pc.namespace(set=namespace)
     imported_files = pc.importFile(inMocapPath, returnNewNodes=True)
@@ -1309,8 +1336,9 @@ def integrateMocap(inMocapPath, inTemplate, inPresets, inAdditionalMatchers=None
     mel.eval('hikUpdateCurrentSkeleton()')
 
     snapSkeletal(inTemplate, inRigNs=namespace, inMocapNs=namespace, inAdditionalMatchers=inAdditionalMatchers)
-    orientSkeletal(presets=inPresets, inRootJoint=inRootJoint)
-    updateCharacterization()
+    print("inRootJoint",inRootJoint)
+    orientSkeletal(presets=inPresets, inRootJoint=inRootJoint, prefix=PREFIX, inIdentity=inIdentity)
+    updateCharacterization(inPrefix=PREFIX)
 
     namespace = ":".join(tkc.getNode("::Visibilities").name().split(":")[:-1])
     if namespace != "":
@@ -1324,4 +1352,4 @@ def integrateMocap(inMocapPath, inTemplate, inPresets, inAdditionalMatchers=None
     pc.parent(topMocapNode, rigRoot)
     pc.delete(characterSet)
 
-    mocapPreBind()
+    mocapPreBind(inTemplate=inTemplate)
