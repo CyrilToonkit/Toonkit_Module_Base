@@ -34,7 +34,7 @@ import tkMenus
 
 __author__ = "Cyril GIBAUD - Toonkit"
 
-VERSIONINFO = "1.5.97.1"
+VERSIONINFO = "1.5.94.1"
 
 MENU_NAME = "tkMainMenu"
 
@@ -344,7 +344,7 @@ class ToonkitMayaCore(Tool):
         tkMainMenu = pc.menu(MENU_NAME, label="Toonkit", parent=gMainWindow, tearOff=True)
 
         pc.menuItem(label="Rebuild menu", parent=tkMainMenu, command=self.reload)
-        pc.menuItem(label="Search...", parent=tkMainMenu, command=tkc.showSearch)
+        pc.menuItem(label="Search...", parent=tkMainMenu, command=tkc.showSearch, image=tc.getResource("search.png"))
         pc.menuItem(divider=True)
 
         oscarmodulepath = locationModule.OscarModuleLocation()
@@ -362,7 +362,7 @@ class ToonkitMayaCore(Tool):
         if self.boundPort != -1:
             helpText += " ({0})".format(self.boundPort)
 
-        pc.menuItem(label=helpText, parent=tkMainMenu, command=showHelp)
+        pc.menuItem(label=helpText, parent=tkMainMenu, command=showHelp, image=tc.getResource("Help.png"))
         
 
     def hideMenu(self):
