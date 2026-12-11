@@ -434,7 +434,7 @@ def getFirstOrientedChild(inTransform):
 
 """
 inPrimaryType : 0 = World vector, 1 = World point, 2 = towards child, 3 = towards parent, 5 = matched
-inSecondaryType : 0 = World vector, 1 = World point, 2 = UpVChildren, 3 = UpVParent, 4 = UpVParentParent, 5 = towards parent, 6 = External UpV
+inSecondaryType : 0 = World vector, 1 = World point, 2 = UpVChildren, 3 = UpVParent, 4 = UpVParentParent, 5 = towards parent, 6 = External UpV, 7 = Towards child
 
 TODO : same options for Primary and Secondary !
 TODO : tackle last aiming bugs (for instance Spine needs to point [0,0,-1] to point [0,0,1]) !
@@ -537,14 +537,18 @@ def orientJoint(inTransform,
 
         firstPoint = inTransform.getTranslation(space="world")
         secondPoint = childTrans
+        if childObj is None:
+            orientedChild = getFirstOrientedChild(inTransform)
+            if not orientedChild is None:
+                secondPoint = orientedChild.getTranslation(space='world')
         thirdPoint = None
         #Calculations for UpVs
         if inSecondaryType > 1:
-            if inSecondaryType == 5:
+            if inSecondaryType == 5:#Towards parent
                 thirdPoint = inTransform.getParent().getTranslation(space='world')
             elif len(children) > 0 or inSecondaryType > 3:
                 if inSecondaryType > 2:
-                    if inSecondaryType > 3:
+                    if 7 > inSecondaryType > 3:
                         parent = inTransform.getParent()
                         if not parent is None:
                             parentParent = parent.getParent()
@@ -579,6 +583,8 @@ def orientJoint(inTransform,
             elif not thirdPoint is None:#Upvs
                 if inSecondaryType == 5:
                     aim(inTransform,  inPrimary=inPrimary, inPrimaryDirection=primaryPoint, inPrimaryNegate=inPrimaryNegate, inSecondary=inSecondary, inSecondaryPoint=thirdPoint, inSecondaryNegate=inSecondaryNegate, inPreserveChildren=True)
+                elif inSecondaryType == 7:#Towards child
+                    aim(inTransform,  inPrimary=inPrimary, inPrimaryDirection=primaryPoint, inPrimaryNegate=inPrimaryNegate, inSecondary=inSecondary, inSecondaryPoint=thirdPoint, inSecondaryNegate=inSecondaryNegate, inPreserveChildren=True)
                 else:
                     upV = getPoleVector(firstPoint, secondPoint, thirdPoint)
                     aim(inTransform,  inPrimary=inPrimary, inPrimaryDirection=primaryPoint, inPrimaryNegate=inPrimaryNegate, inSecondary=inSecondary, inSecondaryPoint=upV, inSecondaryNegate=inSecondaryNegate, inPreserveChildren=True)
@@ -588,7 +594,9 @@ def orientJoint(inTransform,
             elif inSecondaryType == 1:
                 aim(inTransform,  inPrimary=inPrimary, inPrimaryPoint=primaryPoint, inPrimaryNegate=inPrimaryNegate, inSecondary=inSecondary, inSecondaryPoint=inSecondaryData, inSecondaryNegate=inSecondaryNegate, inPreserveChildren=True)
             elif not thirdPoint is None:#Upvs
-                if inSecondaryType == 5:
+                if inSecondaryType == 5:#Towards parent
+                    aim(inTransform,  inPrimary=inPrimary, inPrimaryPoint=primaryPoint, inPrimaryNegate=inPrimaryNegate, inSecondary=inSecondary, inSecondaryPoint=thirdPoint, inSecondaryNegate=inSecondaryNegate, inPreserveChildren=True)
+                elif inSecondaryType == 7:#Towards child
                     aim(inTransform,  inPrimary=inPrimary, inPrimaryPoint=primaryPoint, inPrimaryNegate=inPrimaryNegate, inSecondary=inSecondary, inSecondaryPoint=thirdPoint, inSecondaryNegate=inSecondaryNegate, inPreserveChildren=True)
                 else:
                     upV = getPoleVector(firstPoint, secondPoint, thirdPoint)
