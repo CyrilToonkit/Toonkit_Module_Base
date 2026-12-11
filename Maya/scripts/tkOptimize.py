@@ -139,9 +139,13 @@ def diagnose(inProps=["Objects",
         "shrinkWraps"]):
     
     values = tkdev.Tester("SomeRig", "SomePath").getValues(*inProps)
+    rslts = {}
 
     for i in range(len(inProps)):
+        rslts[inProps[i]] = values[i]
         print ("{0} : {1}".format(inProps[i],values[i]))
+
+    return rslts    
 
 def evaluate(inFrames=100):
     fps = 100.0 / tkc.benchIt(tkdev.evaluate, inFrames)[0]
