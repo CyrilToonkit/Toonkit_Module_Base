@@ -38,16 +38,21 @@ import re
 import math
 import operator
 import tempfile
+from pathlib import Path
 import six
 basestring = six.string_types
+from functools import cmp_to_key
+
 from Toonkit_Core import tkLogger
 import Toonkit_Core.tkCore as tc
 
 import pymel.core as pc
 import maya.cmds as mc
 import pymel.core.system as pmsys
+import maya.api.OpenMaya as om
 from maya.OpenMaya import MVector
 import OscarZmqMayaString as ozms
+import maya.mel as mel
 
 import tkMayaCore as tkc
 import tkSIGroups
@@ -65,6 +70,7 @@ LOGGER.setLevel(logging.WARN)
 
 __author__ = "Cyril GIBAUD - Toonkit"
 
+#Section Constants
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ____                _              _       
   / ___|___  _ __  ___| |_ __ _ _ __ | |_ ___ 
@@ -103,6 +109,7 @@ WORLD_PRESET =  {
     "inSecondaryNegate":False
 }
 
+#Section Oscar API
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ___                          _    ____ ___ 
   / _ \ ___  ___ __ _ _ __     / \  |  _ \_ _|
@@ -448,6 +455,7 @@ def switchLOD(inNamespace, inLOD, inLODPattern="lod{LOD:[0-9]+}"):
         
     refFile.replaceWith(newPath)
 
+#Section Sets
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____       _       
  / ___|  ___| |_ ___ 
@@ -495,8 +503,7 @@ def addToGroup(inGroupName, inObjects=[]):
     groupNode = createOrGetGroup(name=inGroupName)
     tkSIGroups.add(group=groupNode.name(), objects=[n.name() for n in inObjects], refresh=False)
 
-
-
+#Section Hierarchy
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _   _ _ 
  | | | (_) ___ _ __ __ _  ___| |__  _   _ 
@@ -612,6 +619,17 @@ def buildAttr(inObject, inAttrDict, **kwargs):
         return tkc.getNode(name)
     return inObject.attr(name)
 
+@tkc.argValidator(tkc.argDoctor(0, inTypes="transform", inUseSel=True))
+def getAttr(inObj=None, inAttrName=None):
+    pass
+
+@tkc.argValidator(tkc.argDoctor(0, inTypes="transform", inUseSel=True))
+def getObject(inObj=None):
+    pass
+
+@tkc.argValidator(tkc.argDoctor(inArgIndex=0, inLength=0, inTypes="transform", inUseSel=True))
+def getHierarchy(inObjs=None):
+    pass
 
 def buildObject(inObjDict, inNamespace = None, **kwargs):
     """
@@ -853,6 +871,7 @@ def buildExludeObject(inObject):
 
     buildHierarchy(H)
 
+#Section Control Layers
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ____            _             _   _                              
   / ___|___  _ __ | |_ _ __ ___ | | | |    __ _ _   _  ___ _ __ ___ 
@@ -1149,6 +1168,7 @@ def forceParentSpace(inInputAttr, inSpaceAttr, inSpaceForcedValue):
         print (newOutput, ">>", oldInput)
         newOutput >> oldInput
 
+#Section Rigging
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____  _             _             
  |  _ \(_) __ _  __ _(_)_ __   __ _ 
@@ -1158,6 +1178,28 @@ def forceParentSpace(inInputAttr, inSpaceAttr, inSpaceForcedValue):
           |___/ |___/         |___/ 
 
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
+def getSkinnedObjs(inTypes=None, inAmongSelection=False, inSelect=False):
+    sel = []
+    if inAmongSelection:
+        sel = mc.ls(sl=True)
+
+    skins = mc.ls(type="skinCluster")
+    
+    skinnedObjs = []
+    for skin in skins:
+        geos = mc.skinCluster(skin, query=True, geometry=True)
+        for geo in geos:
+            if inTypes is None or mc.nodeType(geo) in inTypes:
+                skinnedObjs.append(mc.listRelatives(geo, parent=True)[0])
+
+    skinnedObjs = list(set(skinnedObjs))
+    
+    if len(sel) > 0:
+        skinnedObjs = [o for o in skinnedObjs if o in sel]
+
+    if inSelect:
+        mc.select(skinnedObjs) if len(skinnedObjs) > 0 else mc.select(clear=True)
+
 def fuseDictionaries(sourceNs, destinationNs, dictPattern):
     sourceDictName = sourceNs + dictPattern
     sourceDictList = pc.ls(sourceDictName)
@@ -2083,6 +2125,182 @@ def transferRig(inGeos, outNamespace):
         for objSet in objSets:
             pc.sets(objSet, forceElement=target)
 
+skins = {}
+@tkc.noUndos
+def skinCopyist(inObjects=None, inSourcesDict=None, inDefaultSource=None, inPrune=0.001, inRemoveUnused=True):
+    """_summary_
+
+    Args:
+        inObjects (_type_, optional): _description_. Defaults to None.
+        inSourcesDict (_type_, optional): _description_. Defaults to None.
+        inDefaultSource (_type_, optional): _description_. Defaults to None.
+        inPrune (float, optional): _description_. Defaults to 0.001.
+        inRemoveUnused (bool, optional): _description_. Defaults to True.
+
+    Returns:
+        _type_: _description_
+
+    Example usage on character "rootman" from A6
+
+    sourceDict = {
+        "gloves_MAT_GEO"            :"Unibody_PRX",
+
+        "forearms_MAT_GEO"          :"Unibody_PRX",
+        "rootsforearms_MAT_GEO"     :"forearms_MAT_GEO",
+
+        "rootsbiceps_MAT_GEO"       :"biceps_MAT_GEO",
+
+        "rootsshoulders_MAT_GEO"    :"shoulders_MAT_GEO",
+
+        "shoes_MAT_GEO"             :"shoes_PRX",
+        "rootsshoes_MAT_GEO"        :"shoes_MAT_GEO",
+
+        "rootslegs_MAT_GEO"         :"legs_MAT_GEO",
+
+        "rootsbelt_MAT_GEO"         :"belt_MAT_GEO",
+
+        "rootschest_MAT_GEO"        :"chest_MAT_GEO",
+
+        "rootscol_MAT_GEO"          :"back_MAT_GEO",
+
+        "rootsback_MAT_GEO"         :"back_MAT_GEO",
+
+        "rootshelmet_MAT_GEO"       :"helmet_MAT_GEO",
+
+        "cape_MAT_GEO"              :"cape_PXY",
+    }
+
+    skinCopyist(inSourcesDict=sourceDict, inDefaultSource="bodysuit_MAT_GEO")
+
+    """
+    inObjects = inObjects or mc.ls(sl=True)
+    inSourcesDict = inSourcesDict or {}
+    
+    notFound = []
+    noSource = []
+
+    #Check objects existence
+    realDefaultSource = None
+    if not (inDefaultSource is None):
+        if mc.objExists(inDefaultSource):
+            realDefaultSource = inDefaultSource
+        else:    
+            realDefaultSources = mc.ls("::" + inDefaultSource.split(":")[-1])
+            if len(realDefaultSources) > 0:
+                realDefaultSource = realDefaultSources[0]
+
+    if realDefaultSource is None and not (inDefaultSource is None):
+        notFound.append(inDefaultSource)
+
+    realSourcesDict = {}
+    for key, value in inSourcesDict.items():
+        realKey = None
+        realValue = None
+        if mc.objExists(key):
+            realKey = key
+        else:    
+            realKeys = mc.ls("::" + key.split(":")[-1])
+            if len(realKeys) > 0:
+                realKey = realKeys[0]
+
+        if mc.objExists(value):
+            realValue = value
+        else:    
+            realValues = mc.ls("::" + value.split(":")[-1])
+            if len(realValues) > 0:
+                realValue = realValues[0]
+
+        if realKey is None:
+            notFound.append(key)
+        if realValue is None:
+            notFound.append(value)
+
+        if  not (realKey is None or realValue is None):
+            realSourcesDict[realKey] = realValue
+
+    #Merge the "inObjects" in the dict
+    for obj in inObjects:
+        realObj = None
+        if mc.objExists(obj):
+            realObj = obj
+        else:    
+            realObjs = mc.ls("::" + obj.split(":")[-1])
+            if len(realObjs) > 0:
+                realObj = realObjs[0]
+
+        if realObj is None:
+            notFound.append(obj)
+        else:
+            if realObj in realSourcesDict:
+                continue
+            elif not (realDefaultSource is None):
+                realSourcesDict[realObj] = realDefaultSource
+            else:
+                noSource.append(realObj)
+
+    if len(notFound) > 0:
+        notFound = list(set(notFound))
+        mc.warning("Some objects were not found ! ({})".format(",".join(notFound)))
+
+    if len(noSource) > 0:
+        noSource = list(set(noSource))
+        mc.warning("Some objects have no source ! ({})".format(",".join(noSource)))
+
+    #Build the copy list
+    source_targets = {}
+    for target, source in realSourcesDict.items():
+        if source in source_targets:
+            source_targets[source].append(target)
+        else:
+            source_targets[source] = [target] 
+        
+    source_targets_lst = [(source, targets) for source, targets in source_targets.items()]
+
+    #Sort the list
+    global skins
+    skins = {}
+    
+    def skinCopy_cmp(a, b):
+        global skins
+
+        asource, atargets = a
+        bsource, btargets = b
+        
+        asourceSkin = None
+        if asource in skins:
+            asourceSkin = skins[asource]
+        else:
+            asourceSkin = tkc.getSkinCluster(tkc.getNode(asource))
+            skins[asource] = asourceSkin
+        
+        bsourceSkin = None
+        if bsource in skins:
+            bsourceSkin = skins[bsource]
+        else:
+            bsourceSkin = tkc.getSkinCluster(tkc.getNode(bsource))
+            skins[bsource] = bsourceSkin
+        
+        if not (asourceSkin is None):
+            return -1
+        
+        return 1
+
+    source_targets_lst.sort(key=cmp_to_key(skinCopy_cmp))
+    
+    #Actually copy skins
+    pb = tkc.TimedProgressBar(len(source_targets_lst), "Copy skinning")
+    for source, targets in source_targets_lst:
+        for target in targets:
+            if not (skins.get(target) is None):
+                mc.skinCluster(target, edit=True, unbind=True)
+
+        #print(source, targets)
+        tkc.gator(tkc.getNodes(targets), tkc.getNode(source), inPrune=inPrune, inRemUnused=inRemoveUnused)
+        pb.step()
+
+    pb.endProgress()
+
+#Section LOD
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _     ___  ____  
  | |   / _ \|  _ \ 
@@ -2988,7 +3206,7 @@ def motionPathRig(inCurve, inNb=10, inLength=10, inName="motionPathRig", inOscLa
     #Create main control and attributes
     mainCtrl = tkc.createRigObject(refObject=container, name="Main_Ctrl", type="Null", mode="child", match=False)
 
-    tkc.addParameter(inobject=mainCtrl, name="Locomotion", inType="double", default=0, min=-1000000, max=1000000, softmin=-inLocMax, softmax=inLocMax, nicename="", expose=True, containerName="", readOnly=False, booleanType=0, skipIfExists=True, keyable=True)
+    tkc.addParameter(inobject=mainCtrl, name="Locomotion", inType="double", default=0, min=-10000000, max=10000000, softmin=-inLocMax, softmax=inLocMax, nicename="", expose=True, containerName="", readOnly=False, booleanType=0, skipIfExists=True, keyable=True)
     tkc.addParameter(inobject=mainCtrl, name="FromEnd", inType="int", default=0, min=0, max=1, softmin=0, softmax=1, nicename="", expose=True, containerName="", readOnly=False, booleanType=0, skipIfExists=True, keyable=True)
     tkc.addParameter(inobject=mainCtrl, name="Flipped", inType="int", default=0, min=0, max=1, softmin=0, softmax=1, nicename="", expose=True, containerName="", readOnly=False, booleanType=0, skipIfExists=True, keyable=True)
     tkc.addParameter(inobject=mainCtrl, name="Scale", inType="double", default=1.0, min=0.001, max=1000000, softmin=0.001, softmax=10, nicename="", expose=True, containerName="", readOnly=False, booleanType=0, skipIfExists=True, keyable=True)
@@ -3296,39 +3514,39 @@ def connectTextureToTargetWeights(inTexture, inDeformerWeightAttr, inGeo):
         pointTexture = pc.duplicate(inTexture, name=inTexture + "_point_{:03d}_{}".format(i, inGeoNode.stripNamespace()), inputConnections=True)[0]
         createdNodes.append(pointTexture)
         
-        for plug in cmds.listConnections(pointTexture + ".uvCoord", plugs=True):
-            cmds.disconnectAttr(plug, pointTexture + ".uvCoord")
+        for plug in mc.listConnections(pointTexture + ".uvCoord", plugs=True):
+            mc.disconnectAttr(plug, pointTexture + ".uvCoord")
             
-        for plug in cmds.listConnections(pointTexture + ".uvFilterSize", plugs=True):
-            cmds.disconnectAttr(plug, pointTexture + ".uvFilterSize")
+        for plug in mc.listConnections(pointTexture + ".uvFilterSize", plugs=True):
+            mc.disconnectAttr(plug, pointTexture + ".uvFilterSize")
         
         # set "uvCoord" to the actual point coords
-        worldPos = cmds.pointPosition( inGeo + '.'+pointTag+'[{}]'.format(i), local=pointTag == "vtx")
-        #cmds.spaceLocator(name="loc_{:03d}".format(i), position=worldPos)
+        worldPos = mc.pointPosition( inGeo + '.'+pointTag+'[{}]'.format(i), local=pointTag == "vtx")
+        #mc.spaceLocator(name="loc_{:03d}".format(i), position=worldPos)
         #closestInfo = tkc.closestPoint(inGeoNode, worldPos)
         
-        closestNode = cmds.createNode("closestPointOnMesh" if pointTag == "vtx" else "closestPointOnSurface", name=inGeo + "_closestPoint")
-        cmds.connectAttr(inGeoShape.name() + (".worldMesh[0]" if pointTag == "vtx" else ".worldSpace[0]"), closestNode + (".inMesh" if pointTag == "vtx" else ".inputSurface"))
+        closestNode = mc.createNode("closestPointOnMesh" if pointTag == "vtx" else "closestPointOnSurface", name=inGeo + "_closestPoint")
+        mc.connectAttr(inGeoShape.name() + (".worldMesh[0]" if pointTag == "vtx" else ".worldSpace[0]"), closestNode + (".inMesh" if pointTag == "vtx" else ".inputSurface"))
         
-        cmds.setAttr(closestNode + ".inPositionX", worldPos[0])
-        cmds.setAttr(closestNode + ".inPositionY", worldPos[1])
-        cmds.setAttr(closestNode + ".inPositionZ", worldPos[2])
+        mc.setAttr(closestNode + ".inPositionX", worldPos[0])
+        mc.setAttr(closestNode + ".inPositionY", worldPos[1])
+        mc.setAttr(closestNode + ".inPositionZ", worldPos[2])
         
-        closestInfo = {"u":cmds.getAttr(closestNode + ".parameterU"), "v":cmds.getAttr(closestNode + ".parameterV")}
-        cmds.delete(closestNode)
+        closestInfo = {"u":mc.getAttr(closestNode + ".parameterU"), "v":mc.getAttr(closestNode + ".parameterV")}
+        mc.delete(closestNode)
         
-        floatConstantU = cmds.createNode("floatConstant", name=inTexture + "_point_{:03d}_{}_U".format(i, inGeoNode.stripNamespace()))
-        floatConstantV = cmds.createNode("floatConstant", name=inTexture + "_point_{:03d}_{}_V".format(i, inGeoNode.stripNamespace()))
+        floatConstantU = mc.createNode("floatConstant", name=inTexture + "_point_{:03d}_{}_U".format(i, inGeoNode.stripNamespace()))
+        floatConstantV = mc.createNode("floatConstant", name=inTexture + "_point_{:03d}_{}_V".format(i, inGeoNode.stripNamespace()))
 
-        cmds.setAttr(floatConstantU + ".inFloat", closestInfo['u'])
-        cmds.setAttr(floatConstantV + ".inFloat", closestInfo['v'])
+        mc.setAttr(floatConstantU + ".inFloat", closestInfo['u'])
+        mc.setAttr(floatConstantV + ".inFloat", closestInfo['v'])
 
-        cmds.connectAttr(floatConstantU + ".outFloat", pointTexture + ".uCoord")
-        cmds.connectAttr(floatConstantV + ".outFloat", pointTexture + ".vCoord")
+        mc.connectAttr(floatConstantU + ".outFloat", pointTexture + ".uCoord")
+        mc.connectAttr(floatConstantV + ".outFloat", pointTexture + ".vCoord")
 
         #print("{:03d}".format(i), worldPos, (closestInfo['u'], closestInfo['v']))
         # connect "colorR" to the Target weight
-        cmds.connectAttr(pointTexture + ".outColorR", inDeformerWeightAttr + "[{}]".format(i))
+        mc.connectAttr(pointTexture + ".outColorR", inDeformerWeightAttr + "[{}]".format(i))
         
     return createdNodes
 
@@ -3979,65 +4197,6 @@ def reachIteratively(inAttr, inRefAttrs, inRefValues, inIterations=100, inEpsilo
     pc.setAttr(inAttr, closestValue)
     if debug:
         print ("exited after %i iterations" % (inIterations - maxIter))
-
-""" DEPRECATED
-def reachIterativelyOLD(inAttr, inRefAttr, inRefValue, inIterations=100, inEpsilon=0.0001, debug=True):
-    maxIter = inIterations
-    
-    attrValue = pc.getAttr(inAttr)
-    oldValue = pc.getAttr(inRefAttr)
-    
-    delta = math.fabs(inRefValue - oldValue)
-    oldDelta = delta
-    
-    first = True
-    direction = 1 if delta > 0 else -1
-    amount = delta
-    
-    minDelta = 180
-    closestValue = 0
-    while maxIter > 0:
-        if math.fabs(delta) <= inEpsilon:
-            print "returned {0} with delta {1}".format(math.fabs(inRefValue - curValue), delta)
-            return
-
-        value = attrValue + amount * direction
-        pc.setAttr(inAttr, value)
-        
-        curValue = pc.getAttr(inRefAttr)
-        delta = math.fabs(inRefValue - curValue)
-        stepDelta = math.fabs(oldValue - curValue)
-        
-        if delta < minDelta:
-            minDelta = delta
-            closestValue = value
-
-        if delta > oldDelta + inEpsilon:
-            #value = value - amount * direction
-            #pc.setAttr(inAttr, value)
-            print "delta : %s, oldDelta : %s" % (str(delta), str(oldDelta))
-            direction *= -1
-            if not first:
-                amount *= .5
-        else:
-            amount *= delta / stepDelta
-
-        first = False
-
-        attrValue = value
-        oldDelta = delta
-        oldValue = curValue
-        
-        maxIter -= 1
-    
-        if debug:
-            print "value : %s, oldValue : %s, oldDelta : %s, curValue : %s, curDelta : %s (amount : %s, stepDelta ! %s)" % (str(value), str(oldValue), str(oldDelta), str(curValue), str(delta), str(amount), str(stepDelta))
-
-    print minDelta, closestValue
-    pc.setAttr(inAttr, closestValue)
-    if debug:
-        print "exited after %i iterations" % (inIterations - maxIter)
-"""
 
 def plotRigAndExport(inPath):
     fbxRoot = plotRig()
@@ -4779,6 +4938,7 @@ def makeShadowRig(  inHierarchy = {}, inNs = '', inParentName = None, inPrefix =
 
         curParent = mapItem['parent']
         if isinstance(mapItem['parent'], (list, tuple)):
+            curParent = None
             for parentName in mapItem['parent']:
                 parent = tkc.getNode((inNs or '') + (inPrefix or '') + parentName + (inSuffix or ''))
                 if not parent is None:
@@ -4812,6 +4972,7 @@ def makeShadowRig(  inHierarchy = {}, inNs = '', inParentName = None, inPrefix =
                     if not inRootJoint is None:
                         pc.select(root)
                         root = pc.joint(name=inNs + inRootJoint)
+                        pc.rotate(root, -90, 0, 0)
 
                         tkc.matchConnections(root, jointItem, "visibility", inDestination=False)
                         
@@ -4866,6 +5027,7 @@ def makeShadowRig(  inHierarchy = {}, inNs = '', inParentName = None, inPrefix =
     #Reorient
     if len(inOrientations) > 0:
         for preset in inOrientations:
+            print("preset name " + preset[0])
             if not tkc.getNode(inNs + inPrefix + preset[0]) is None:
                 tkj.writePreset(tkc.getNode(inNs + inPrefix + preset[0]), **preset[1])
 
@@ -4897,6 +5059,8 @@ def makeShadowRig(  inHierarchy = {}, inNs = '', inParentName = None, inPrefix =
 
     tkc.loadSkins(skins, skinedGeo)
 
+    print("inRenamings")
+    print(inRenamings)
     if len(inRenamings) > 0:
         tkc.renameFromMapping(inRenamings)
 
@@ -4904,7 +5068,7 @@ def makeShadowRig(  inHierarchy = {}, inNs = '', inParentName = None, inPrefix =
 
     return
 
-def bakeShadowRig(inRoot, inStart=None, inEnd=None, inMeshes=None, inClean=True, inCharName="charGroup",inGeoTopNode=None, inAddedTransforms=None, inCacheBS=True, inEulerFilter=True):
+def bakeShadowRig(inRoot, inStart=None, inEnd=None, inMeshes=None, inClean=True, inCharName="charGroup", inGeoTopNode=None, inAddedTransforms=None, inCacheBS=True, inEulerFilter=True):
     inRoot = tkc.getNode(inRoot)
     allObjs = [inRoot] if inRoot.type() == "joint" else []
     allObjs.extend(tkc.getChildren(inRoot, True, False, False))
@@ -4988,6 +5152,8 @@ def bakeShadowRig(inRoot, inStart=None, inEnd=None, inMeshes=None, inClean=True,
         ns = str(inRoot.namespace())
         if len(ns) < 2:
             ns = inCharName
+        elif ns.endswith(":"):
+            ns = ns[:-1]
 
         assemblies = pc.ls(assemblies=True)
 
@@ -5063,6 +5229,7 @@ def bakeShadowRig(inRoot, inStart=None, inEnd=None, inMeshes=None, inClean=True,
 #EXPORT
 #-------------------------------------------------------------------------------
 
+#TODO Use tkFbx
 def exportUnrealFbx(inRoot, inPath):
     pc.mel.FBXResetExport()
     pc.mel.FBXExportBakeComplexAnimation(v=False)
@@ -5096,7 +5263,8 @@ def getPathTrunk(inPath, inSuffix="_Backup"):
 
     return path
 
-def exportToUnreal(inNs="", inPath=None, inStart=None, inEnd=None, inRootName="shadowrig", inCharName="charGroup", inGeoTopNode=None, inAddedTransforms=None, inCacheBS=False):
+#TODO Use tkFbx
+def exportToUnreal(inNs="", inPath=None, inStart=None, inEnd=None, inRootName="shadowrig", inCharName="charGroup", inGeoTopNode=None, inAddedTransforms=None, inCacheBS=False, inConfirm=False):
     if inPath is None:
         
         additionnalArgs = {}
@@ -5154,8 +5322,10 @@ def exportToUnreal(inNs="", inPath=None, inStart=None, inEnd=None, inRootName="s
 
     message = "Unreal fbx exported to : {0}".format(inPath)
     print(message)
-    pc.confirmDialog(title='Unreal fbx', message=message, button=['OK'], defaultButton='OK')
+    if inConfirm:
+        pc.confirmDialog(title='Unreal fbx', message=message, button=['OK'], defaultButton='OK')
 
+#TODO Use tkFbx
 def exportToUnrealAutoDetect(inNs="", inPath=None, inStart=None, inEnd=None, inRootName="shadowrig"):
     geometry_GRP = tkc.getNode(inNs + "geometry_GRP")
     assert not geometry_GRP is None,"Can't autodetect rig ('" + inNs + "geometry_GRP' not found)"
@@ -5164,6 +5334,7 @@ def exportToUnrealAutoDetect(inNs="", inPath=None, inStart=None, inEnd=None, inR
 
     exportToUnreal(inNs=inNs, inPath=inPath, inStart=inStart, inEnd=inEnd, inRootName=inRootName,inCharName=topNode.name()[:-4], inGeoTopNode=geoNode.name(), inAddedTransforms=None, inCacheBS=True)
 
+#Section Oscar Poses
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ___                       ____                     
   / _ \ ___  ___ __ _ _ __  |  _ \ ___  ___  ___  ___ 
@@ -5423,6 +5594,7 @@ def connectOscarPoses(inPosesHolder, nodal=True, scaling=True):
     if len(code) > 0:
         pc.expression(s=code, name=ns + "OscarPoses_Expr")
 
+#Section Animation
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
      _          _                 _   _             
     / \   _ __ (_)_ __ ___   __ _| |_(_) ___  _ __  
@@ -5451,18 +5623,21 @@ def getAnimated(inControls):
 
     return animatedControls
 
-def getPosed(inControls):
+def getPosed(inControls, inRefTranslate=None, inRefRotate=None, inRefScale=None):
+    inRefTranslate = inRefTranslate or [0.0,0.0,0.0]
+    inRefRotate = inRefRotate or [0.0,0.0,0.0]
+    inRefScale = inRefScale or [1.0,1.0,1.0]
     movedControls = []
 
     for keyable in inControls:
         nControl = pc.PyNode(keyable)
-        if not tkc.listsBarelyEquals(nControl.getTranslation(), [0.0,0.0,0.0]):
+        if not tkc.listsBarelyEquals(nControl.getTranslation(), inRefTranslate):
             movedControls.append(nControl.name())
             continue
-        if not tkc.listsBarelyEquals(ozms.getPymelRotation(nControl), [0.0,0.0,0.0]):
+        if not tkc.listsBarelyEquals(ozms.getPymelRotation(nControl), inRefRotate):
             movedControls.append(nControl.name())
             continue
-        if not tkc.listsBarelyEquals(nControl.getScale(), [1.0,1.0,1.0]):
+        if not tkc.listsBarelyEquals(nControl.getScale(), inRefScale):
             movedControls.append(nControl.name())
             continue
 
@@ -5507,21 +5682,65 @@ def saveSimplePose(inObjs=None):
         pose = {}
         for attr in attrs:
             pose[attr] = ctrl.attr(attr).get()
-        poses[ctrl.stripNamespace()] = pose
+        poses[str(ctrl.stripNamespace())] = pose
     
     return poses
 
-def loadSimplePose(inPose, inNamespace=None):
+def loadSimplePose(inPose, inNamespace=None, inActivationAttr=None):
+
+    if not inActivationAttr is None:
+        if inNamespace != None:
+            inActivationAttr = inNamespace + inActivationAttr.split(":")[-1]
+
+        assert mc.objExists(inActivationAttr), "Activation attr '{}' could not be found !".format(inActivationAttr)
+
     for obj, attrs in inPose.items():
         objName = obj
         if inNamespace != None:
             objName = inNamespace + objName.split(":")[-1]
         if pc.objExists(objName):
             node = pc.PyNode(objName)
-        
+
+            conParent = None
+            if not inActivationAttr is None:
+                nodeParent = node.getParent()
+                poseParentName = node.name() + "_poses"
+                if nodeParent.name() == poseParentName:
+                    conParent = nodeParent
+                else:
+                    conParentName = mc.group(empty=True, name=poseParentName, parent=nodeParent.name())
+                    conParent = tkc.getNode(conParentName)
+                    conParent.t.set(mc.getAttr(node.name() + ".t")[0])
+                    conParent.r.set(mc.getAttr(node.name() + ".r")[0])
+                    conParent.s.set(mc.getAttr(node.name() + ".s")[0])
+
+                    #conParent = tkc.createRigObject(node, poseParentName, type="Group", mode="parent", match=True)
+                    #node.r.set([0.0,0.0,0.0])
+
+                    lockedChannels = []
+                    for channel in tkc.CHANNELS:
+                        if node.attr(channel).isLocked():
+                            node.attr(channel).unlock()
+                            lockedChannels.append(channel)
+
+                    conParent.addChild(node)
+
+                    for channel in lockedChannels:
+                        node.attr(channel).lock()
+
             for attr, value in attrs.items():
                 if pc.attributeQuery(attr, node=node, exists=True):
-                    node.attr(attr).set(value)
+                    if conParent is None:
+                        node.attr(attr).set(value)
+                    else:
+                        if attr in tkc.CHANNELS:
+                            cons = conParent.attr(attr).listConnections(source=True, destination=False, plugs=True)
+                            if len(cons) > 0:
+                                #Add to existing poses
+                                tkn.add(tkn.mul(inActivationAttr, value), cons[0]) >> conParent.attr(attr)
+                            else:
+                                #Insert new pose
+                                tkn.mul(inActivationAttr, value) >> conParent.attr(attr)
                 else:
                     pc.warning("loadSimplePose failed, object \"{0}\" don't have attribute \"{1}\"".format(objName, attr))
         else:
@@ -5545,7 +5764,7 @@ def exportSimplePose(inPath=None):
         tkc.saveString(str(poses), inPath)
         print ("pose successfully saved to '{}'".format(inPath))
 
-def importSimplePose(inPath=None, inNs=None):
+def importSimplePose(inPath=None, inNs=None, inActivationAttr=None):
     if inPath == None:
         inPath = mc.fileDialog2(caption="Load your pose file", fileFilter="text file (*.txt)(*.txt)", dialogStyle=1, fileMode=1)
 
@@ -5568,7 +5787,7 @@ def importSimplePose(inPath=None, inNs=None):
         pc.warning("Can't read '{}'' as a pose".format(inPath))
         return
 
-    loadSimplePose(pose, inNamespace=inNs)
+    loadSimplePose(pose, inNamespace=inNs, inActivationAttr=inActivationAttr)
 
 def saveSimpleConstraint(inObj=None):
     cns = {}
@@ -5705,6 +5924,290 @@ def exportAnim(inObjects=None, inPath=None, inAppend=False, inOverride=True, inI
 
     for extraAttr in extraAttrs:
         extraAttr.delete()
+
+def filterEdits(refNode, filters=None):
+    filters = filters or []
+    
+    if isinstance(filters, str):
+        filters = [filters]
+
+    editStrings = mc.referenceQuery(refNode, editStrings=True)
+    
+    return [edit for edit in editStrings if tc.matchesOneOf(edit, filters)]
+
+def removeEdits(refNode, filters=None):
+    """
+    #Example to remove all edits on translate, rotate and scale for object ending with "_Deform"
+    sel = mc.ls(sl=True)
+    assert len(sel) > 0, "Please select an object from the reference you want to clean"
+    FILTERS = [    
+        r".+_Deform\.translate.+",
+        r".+_Deform\.rotate.+",
+        r".+_Deform\.scale.+",
+    ]
+    removeEdits(mc.referenceQuery(sel[0], referenceNode=True), filters=FILTERS)
+    """
+    filteredEdits = filterEdits(refNode, filters)
+    
+    for filteredEdit in filteredEdits:
+        splitEdit = filteredEdit.split(" ")
+        editCommand = splitEdit[0]
+
+        source_dest = [s.replace("\"","") for s in splitEdit[1:3]] if editCommand == "connectAttr" else splitEdit[2].replace("\"","")
+        mc.referenceEdit(source_dest, failedEdits = True, successfulEdits = True, editCommand = editCommand, removeEdits = True )
+
+def remapAttrs(inRemapper, inSourceNs="", inTargetNs="", inRemapperPrefix="REMAP_", inReverse=False):
+    """
+    ATTR_REMAP = {
+
+    #Eyebrows
+    "ctrlBrow_L.translateY":
+        [
+            ("CTRL_L_brow_raiseOut.translateY", 1.0, 0.0, 1.0),
+            ("CTRL_L_brow_raiseIn.translateY", 1.0, 0.0, 1.0),
+            ("CTRL_L_brow_down.translateY", -1.0, 0.0, 1.0),
+        ],
+    "ctrlBrow_R.translateY":
+        [
+            ("CTRL_R_brow_raiseOut.translateY", 1.0, 0.0, 1.0),
+            ("CTRL_R_brow_raiseIn.translateY", 1.0, 0.0, 1.0),
+            ("CTRL_R_brow_down.translateY", -1.0, 0.0, 1.0),
+        ],
+
+    "ctrlBrow_L.translateX":
+        [
+            ("CTRL_L_brow_raiseIn.translateY", 1.0, -1.0, 1.0),
+        ],
+    "ctrlBrow_R.translateX":
+        [
+            ("CTRL_R_brow_raiseIn.translateY", 1.0, -1.0, 1.0),
+        ],
+    }
+
+    remapAttrs(ATTR_REMAP)
+    """
+    targetRemap = {}
+    
+    for sourceAttr, targetDatas in inRemapper.items():
+        sourceObj, sourceShortAttr = sourceAttr.split(".")
+
+        factorAttr = inSourceNs + sourceObj + "." + sourceShortAttr + "_Factor"
+    
+        if mc.attributeQuery(sourceShortAttr + "_Factor", n=inSourceNs + sourceObj, ex=True):
+            mc.deleteAttr(factorAttr)
+
+        mc.addAttr(inSourceNs + sourceObj, longName=sourceShortAttr + "_Factor", attributeType="double", keyable=True, defaultValue=1.0, minValue=0.0, maxValue=2.0)
+
+        for targetData in targetDatas:
+            targetAttr, targetWeight, minValue, maxValue = targetData
+            
+            if minValue == maxValue:
+                minValue = -1000000
+                maxValue = 1000000
+                        
+            if not targetAttr in targetRemap:
+                targetRemap[targetAttr] = ""
+            else:
+                targetRemap[targetAttr] += " + "
+
+            targetRemap[targetAttr] += "clamp({0}, {1}, {2} * ({3} * {4}))".format(minValue, maxValue, inSourceNs + sourceAttr, targetWeight, factorAttr)
+            #targetRemap[targetAttr] += "(" + inSourceNs + sourceAttr + " * " + str(targetWeight) + ")"
+            
+    #Build expression
+    exprString = ""
+    for targetAttr, targetExpr in targetRemap.items():
+        exprame = inTargetNs + inRemapperPrefix + targetAttr.replace(".", "__")
+        
+        if mc.objExists(exprame):
+            mc.delete(exprame)
+        
+        mc.expression( s=inTargetNs + targetAttr + " = " + targetExpr + ";", name=exprame)
+
+def offsetValues(inObj, inEspilon=0.0001):
+    #retrieve all animated channels
+    dests_sources = mc.listConnections(inObj,connections=True, plugs=True, source=True, destination=False, type="animCurve") or []
+    conAttrsDict = {dests_sources[i*2]:dests_sources[i*2+1] for i in range(int(len(dests_sources)/2))}
+
+    currentFrame = mc.currentTime(query=True)
+    
+    for attr, source in conAttrsDict.items():
+        #Get the delta between getAttr and the anim curve at current frame
+        delta = mc.getAttr(attr) - mc.keyframe(source.split(".")[0], time=(currentFrame,), query=True, eval=True, valueChange=True)[0]
+        
+        if abs(delta) > inEspilon:
+            #Offset values
+            mc.keyframe(attr, edit=True, relative=True, valueChange=delta)
+
+def makeKeysDict(inAsciiExport):
+    """
+    Build a keys dictionary {time:value} ({originalFrame:newFrame}) from an ascii export (as from nuke : one "retimed frame" per line, first frame should not be retimed [1001:1001, 1002:1001.5, 1003:1002...])
+    """
+    keys = {}
+
+    retimePath = Path(inAsciiExport)
+    
+    lineOffset = None
+    lineNumber = 0
+    with retimePath.open() as f:
+        #Search for pivot frame
+        for line in f:
+            line = line.rstrip()
+            
+            floatLine = float(line)
+            intLine = int(floatLine)
+
+            if abs(floatLine - intLine) < .00001:
+                lineOffset = intLine - lineNumber
+                break
+
+            lineNumber += 1
+
+        assert not lineOffset is None, "Pivot frame can't be found, the export must contains an integer key somewhere" 
+
+        #Actually create the keys
+        f.seek(0, 0)
+        lineNumber = 0
+        for line in f:
+            line = line.rstrip()
+            keys[lineNumber + lineOffset] = float(line)
+            lineNumber += 1
+    
+    return keys
+
+def setKeys(inKeys, inAnimCurve=None, inAnimCurveType="animCurveTT"):
+    """
+    Set keys from a keys dictionary {time:value}
+    """
+    
+    if inAnimCurve is None:
+        inAnimCurve = mc.createNode(inAnimCurveType, name=inAnimCurveType)
+
+    for key, value in inKeys.items():
+        mc.setKeyframe(inAnimCurve, t=key, v=value)
+
+def retime(inKeys):
+    """
+    Apply a retime from a keys dict {time:value} ({originalFrame:newFrame})
+    """
+
+    #Get time node and use the connected curve if it exists already
+    timeNode = mc.ls(type="time")[0]
+
+    timeWarp = (mc.listConnections(timeNode + ".timewarpIn.timewarpIn_Raw") or [None])[0]
+
+    if timeWarp is None:
+        timeWarp = mc.createNode("animCurveTT", name="timewarp")
+        mc.connectAttr(timeWarp + ".apply", timeNode + ".timewarpIn.timewarpIn_Raw")
+
+    setKeys(inKeys, inAnimCurve=timeWarp)
+
+    mc.setAttr(timeNode + ".enableTimewarp", True)
+
+def retimeFromAscii(inAsciiExport):
+    retime(makeKeysDict(inAsciiExport))
+
+def getWorldPos(inObj):
+    return mc.getAttr(inObj + ".worldMatrix")[12:15]
+
+class MoveTowards(object):
+    """_summary_
+
+    Args:
+        object (_type_): _description_
+
+    Example usage
+    MOVER = MoveTowards()
+    MOVER.showUI()
+    """
+    def initialize(self, sourceObj=None, targetObj=None):
+        if sourceObj is None or targetObj is None:
+            return
+
+        self.sourceObj = sourceObj
+        self.targetObj = targetObj
+        
+        self.sourcePos = om.MVector(getWorldPos(self.sourceObj))
+        self.targetPos = om.MVector(getWorldPos(self.targetObj))
+        
+        self.vector = self.targetPos - self.sourcePos
+
+    def isInitialized(self):
+        return not (self.vector is None)
+
+    def getDistance(self):
+        if not self.isInitialized():
+            return 0
+        return (self.targetPos - om.MVector(getWorldPos(self.sourceObj))).length()
+
+    def getInfo(self):
+        if not self.isInitialized():
+             return self.notInit
+
+        return "Moving '{}' towards '{}' (distance = {:.3f})".format(self.sourceObj, self.targetObj, self.getDistance())
+
+    #@tkc.argValidator(tkc.argDoctor(1, inTypes="transform", inUseSel=True), tkc.argDoctor(2, inTypes="transform", inUseSel=True))
+    def __init__(self, sourceObj=None, targetObj=None):
+        self.toolTip = "Please select your object to move first then the target !"
+        self.notInit = "Not initialized !"
+        
+        self.sourceObj = None
+        self.targetObj = None
+        
+        self.sourcePos = None
+        self.targetPos = None
+        self.vector = None
+        
+        self.muteEvents = False
+        
+        self.initialize(sourceObj, targetObj)
+
+    def _updateInfo(self):
+        mc.textField(self.distanceControl, edit=True, text=self.getInfo())
+
+    def move(self, inRatio=1):
+        #compute position
+        self.currentPos = self.sourcePos + (inRatio * self.vector)
+        newLocalPos = om.MPoint(self.currentPos) * om.MMatrix(mc.getAttr(self.sourceObj + ".parentInverseMatrix"))
+        
+        mc.setAttr(self.sourceObj + ".t", *newLocalPos)
+
+    def initPressed(self, *args):
+        sel = mc.ls(sl=True)
+        assert len(sel) > 1, self.toolTip
+        
+        self.initialize(sel[0], sel[1])
+        self.muteEvents = True
+        mc.floatSliderGrp(self.sliderControl, edit=True, value=0.0)
+        self.muteEvents = False
+        self._updateInfo()
+
+    def _valueChanged(self, *args):
+        if self.muteEvents:
+            return
+            
+        if not self.isInitialized():
+            mc.warning(self.notInit)
+            self.muteEvents = True
+            mc.floatSliderGrp(self.sliderControl, edit=True, value=0.0)
+            self.muteEvents = False
+            return
+
+        self.move(mc.floatSliderGrp(self.sliderControl, query=True, value=True))
+
+        self._updateInfo()
+        
+    def showUI(self):
+        window = mc.window(title='Move Towards')
+        mc.columnLayout(adjustableColumn=True)
+        mc.rowLayout(numberOfColumns=2, adjustableColumn=2, columnWidth2=[60, 150], columnAlign=(2, 'left'), columnAttach=[(1, 'both', 0), (2, 'left', 0)])
+        mc.button( label='Initialize', command=self.initPressed )
+        self.distanceControl = mc.textField(text=self.getInfo(), editable=False)
+        mc.setParent(upLevel=True)
+
+        self.sliderControl = mc.floatSliderGrp(field=True, minValue=-0.5, maxValue=1.5, value=0, precision=3, dragCommand=self._valueChanged, changeCommand=self._valueChanged)
+        mc.showWindow( window )
+
+        self.initPressed()
 
 # """
 # Walker test
@@ -6774,6 +7277,7 @@ def multiSelectVertsWithTooMuchInfs(inObjs, inMax=4):
     if len(sel) > 0:
         pc.select(sel)
 
+#Section Synoptic
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____                          _   _      
  / ___| _   _ _ __   ___  _ __ | |_(_) ___ 
@@ -7784,8 +8288,8 @@ def switchIkToFk(inFKBone0,inFKBone1,inFKEff,inIKBone0,inIKBone1,inIKEff,inBlend
 
         oIKBone0Rot = ozms.getPymelRotation(oIKBone0, space="object")
         pc.setAttr(inFKBone0 + ".rx", -oIKBone0Rot[0])
-        pc.setAttr(inFKBone0 + ".ry", -IKBone0Rot[1])
-        pc.setAttr(inFKBone0 + ".rz", IKBone0Rot[2])
+        pc.setAttr(inFKBone0 + ".ry", -oIKBone0Rot[1])
+        pc.setAttr(inFKBone0 + ".rz", oIKBone0Rot[2])
 
         pc.setAttr(inFKBone0 + ".tx", 0)
         pc.setAttr(inFKBone0 + ".ty", 0)
@@ -7798,7 +8302,7 @@ def switchIkToFk(inFKBone0,inFKBone1,inFKEff,inIKBone0,inIKBone1,inIKEff,inBlend
         oIKBone1Rot = ozms.getPymelRotation(oIKBone1, space="object")
         pc.setAttr(inFKBone1 + ".rx", -oIKBone1Rot[0])
         pc.setAttr(inFKBone1 + ".ry", 0)
-        pc.setAttr(inFKBone1 + ".rz", IKBone1Rot[2])
+        pc.setAttr(inFKBone1 + ".rz", oIKBone1Rot[2])
 
         pc.setAttr(inFKBone1 + ".tx", 0)
         pc.setAttr(inFKBone1 + ".ty", 0)
