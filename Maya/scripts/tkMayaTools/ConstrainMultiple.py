@@ -46,11 +46,16 @@ class ConstrainMultiple(Tool):
     def execute(self, *args, **kwargs):
         super(ConstrainMultiple, self).execute(*args, **kwargs)
 
-        cnsType = self.arguments[0]
+        cnsTypes = self.arguments[0].split(",")
 
-        if not cnsType in CONSTYPES:
-            pc.warning("Given type ('{0}') is unknown, valid values are : {1}".format(cnsType, ",".join(CONSTYPES)))
-            return
+        for cnsType in cnsTypes[:]:
+            if not cnsType in CONSTYPES:
+                pc.warning("Given type ('{0}') is unknown, valid values are : {1}".format(cnsType, ",".join(CONSTYPES)))
+                cnsTypes.remove(cnsType)
+
+        if len(cnsTypes) == 0:
+             pc.warning("No valid constraints to create (valid values are : {1})".format(cnsType, ",".join(CONSTYPES)))
+             return
 
         sel = pc.selected()
 
@@ -62,4 +67,5 @@ class ConstrainMultiple(Tool):
         ref = sel[-1]
 
         for obj in objs:
-            tkc.constrain(obj, ref, *self.arguments)
+            for cnsType in cnsTypes:
+                tkc.constrain(obj, ref, cnsType, self.arguments[1])
