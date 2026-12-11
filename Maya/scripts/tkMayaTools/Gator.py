@@ -38,6 +38,11 @@ class Gator(Tool):
         self.options.addOption("CopyMatrices", False, "Match the influences bind poses", "Match bind poses")
         self.options.addOption("DirectCopy", False, "Copy the weights table (or use Maya copy skin)", "Strict copy (weights array)")
         self.options.addOption("Reversed", False, "Copy the weights from several objects to one", "Multiple sources")
+        self.options.addOption("Normalize", True, "Normalize the weights", "Normalize")
+        self.options.addOption("SurfaceAssociation", 0, "Transfer mode", "Surface Association", inValues=tkc.SurfaceAssociations.getValues())
+        self.options.addOption("Prune", 0.0, "Prune small weights", "Prune small weights", inMin=0.0, inMax=1.0)
+        self.options.addOption("RemUnused", False, "Remove unused influences", "Remove unused influences")
+        self.options.addOption("NoUndos", False, "Don't fill the undo stack", "No undos")
 
         if not self.options.isSaved():
             self.saveOptions()
@@ -60,7 +65,10 @@ class Gator(Tool):
             wms.append(richSelComps)
 
         if len(richSelNodes) > 1:
-            args = self.arguments + [wms]
+            args = self.arguments + [[tkc.InfluenceAssociations.label, tkc.InfluenceAssociations.oneToOne], wms]
+
+            #print("Gator args", args)
+
             tkc.gator(richSelNodes[:-1], richSelNodes[-1], *args)
         else:
             message = "Please select at least two objects (any number of meshes to receive weights, then a \"Reference\" mesh) !"
