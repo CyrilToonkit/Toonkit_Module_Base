@@ -47,16 +47,24 @@ class OffsetAnim(Tool):
         sel = pc.ls(sl=True)
 
         if len(sel) == 0:
-            sel = pc.ls(["*", "*:*"], type=tkc.ANIMTYPES)
+            sel = pc.ls("::*", type=tkc.ANIMTYPES)
 
         if len(sel) > 0 and (sel[0].type() == "transform" or sel[0].type() in tkc.ANIMTYPES):
-            if self.arguments[1]:
-                offset = self.arguments[0]
-                for selItem in sel:
-                    pc.keyframe(selItem, edit=True, relative=True, timeChange=offset)
-                    offset += self.arguments[0]
-            else:
-                pc.keyframe(sel, edit=True, relative=True, timeChange=self.arguments[0])
+            offset = self.arguments[0]
+            failed = []
 
+            pb = tkc.TimedProgressBar(len(sel), "Offsetting by {0} frames".format(offset))
+            for selItem in sel:
+                try:
+                    pc.keyframe(selItem, edit=True, relative=True, timeChange=offset)
+                    if self.arguments[1]:
+                        offset += self.arguments[0]
+                except:
+                    failed.append(selItem.name())
+                pb.step()
+
+            pb.endProgress()
+            if len(failed) > 0:
+                pc.warning("Some keys can't be moved : " + ",".join(failed))
         else:
             self.warning("Please select some transforms or animCurves !")
