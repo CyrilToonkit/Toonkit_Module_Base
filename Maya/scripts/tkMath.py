@@ -28,18 +28,32 @@ __author__ = "Cyril GIBAUD - Toonkit"
 EPSILON = sys.float_info.epsilon * 10
 OMEGA = 1.0/EPSILON
 
-def linearInterp(x0, y0, x1, y1, x):
+def linearInterp(x,  y0 = 0.0, y1 = 1.0, x0 = 0.0, x1 = 1.0):
     """Linearly interpolates from (x0,y0) to (x1, y1) for value x"""
     return ( y0 * (x1 - x) + y1 * (x - x0) ) / (x1 - x0)
 
-def cosineInterp(x0, y0, x1, y1, x):
+def cosineInterp(x, y0 = 0.0, y1 = 1.0, x0 = 0.0, x1 = 1.0):
     """Interpolates with cosine from (x0,y0) to (x1, y1) for value x"""
-    return (math.cos(math.pi*(linearInterp(x0, y0, x1, y1, x)+1)) + 1.0) / 2.0
+    return (math.cos(math.pi*(linearInterp(x, y0, y1, x0, x1)+1)) + 1.0) / 2.0
     
-def hermiteInterp(x0, y0, x1, y1, x):
+def hermiteInterp(x, y0 = 0.0, y1 = 1.0, x0 = 0.0, x1 = 1.0):
     """Interpolates with hermite-type polynomial from (x0,y0) to (x1, y1) for value x"""
-    lin = linearInterp(x0, y0, x1, y1, x)
+    lin = linearInterp(x, y0, y1, x0, x1)
     return -2 * pow(lin,3) + 3 * pow(lin,2)
+
+class INTERPOLATION:
+    LINEAR = 0
+    COSINE = 1
+    HERMITE = 2
+
+INTERPOLATORS = [linearInterp, cosineInterp, hermiteInterp]
+def getInterpolator(inInterp=INTERPOLATION.LINEAR):
+    assert inInterp >= 0 and inInterp < len(INTERPOLATORS), "Can't get interpolator with index " + str(inInterp)
+
+    return INTERPOLATORS[inInterp]
+
+def interpolate(x, y0 = 0.0, y1 = 1.0, x0 = 0.0, x1 = 1.0, inInterp=INTERPOLATION.LINEAR):
+    return getInterpolator(inInterp)(x, y0, y1, x0, x1)
 
 def normalize(*inLists, **kwargs):
     """Normalize a single vector with itself, or multiple lists versus one another"""
