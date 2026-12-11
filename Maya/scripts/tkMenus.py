@@ -227,7 +227,7 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
         elements = sorted(elements, key=lambda x:x.lower())
 
         for element in elements:
-            if (element.endswith(".pyc") and (element[:-4]+".py") in elementsDic) or (element.endswith(".py") and (element[:-3]+".pyc") in elementsDic):
+            if element.endswith(".png") or (element.endswith(".pyc") and (element[:-4]+".py") in elementsDic) or (element.endswith(".py") and (element[:-3]+".pyc") in elementsDic):
                 continue
             elementsDic[element] = [os.path.join(in_scriptsPath, element)]
 
@@ -247,9 +247,10 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
         elements = elementsDic.keys()
         elements = sorted(elements, key=lambda x:x.lower())
         
+        category = ""
 
         for element in elements:
-
+            
             elementData = None
 
             elementName, elementExt = os.path.splitext(element)
@@ -257,6 +258,17 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
                 continue
 
             fullpath = elementsDic[element][0]
+
+            args={}
+            imgPath = ""
+            if len(elementExt) > 0:
+                imgPath = fullpath.replace(elementExt, ".png")
+                if os.path.isfile(imgPath):
+                    args["image"] = imgPath
+            else:
+                imgPath = fullpath + ".png"
+                if os.path.isfile(imgPath):
+                    args["image"] = imgPath
 
             local = False
             server = True
@@ -269,24 +281,22 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
                 if not SEP:
                     matchObj = re.match(".*_([A-Za-z]+).*", elementName)
                     if matchObj:
-                        pc.menuItem(divider=True, parent=in_parentMenuItem, label=menuFormat(matchObj.groups()[-1], False, True))
-
+                        category = menuFormat(matchObj.groups()[-1], False, True)
+                        pc.menuItem(divider=True, parent=in_parentMenuItem, label=category)
                     else:
+                        category = ""
                         pc.menuItem(divider=True, parent=in_parentMenuItem)
                 SEP=True
 
             elif element.endswith(SUFFIX_TOOL+elementExt):#tool subMenu (ends with SUFFIX_TOOL)
                 toolName = menuFormat(element, inMakeNice=False)[:-len(SUFFIX_TOOL)]
 
-
                 CORETOOL = tkc.getTool()
                 tool = CORETOOL.getChildTool(toolName)
 
-                
-
                 if tool:
-                    elementData = {"name":tool.name, "menuPath":LASTPATH, "desc":"{0} {1}".format(tool.description, tool.usage), "code":tool.getExecuteCode(), "optionBox":tool.getShowUICode()}
-
+                    elementData = {"name":tool.name, "rawName":element, "image":imgPath, "menuPath":LASTPATH, "category":category, "desc":"{0} {1}".format(tool.description, tool.usage), "code":tool.getExecuteCode(), "optionBox":tool.getShowUICode()}
+                    
                     elementName = tool.name
 
                     if pc.menuItem(elementName + SUFFIX_OPTIONBOX, q=True, exists=True):
@@ -295,9 +305,9 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
                         pc.deleteUI(elementName + "Item")
 
                     if tool.hasUI:
-                        pc.menuItem(elementName + "Item", label=elementName, parent=in_parentMenuItem, aob=True, command=tool.getShowUICode())
+                        pc.menuItem(elementName + "Item", label=elementName, parent=in_parentMenuItem, aob=True, command=tool.getShowUICode(), **args)
                     else:
-                        pc.menuItem(elementName + "Item", label=elementName, parent=in_parentMenuItem, aob=True, command=tool.getExecuteCode())
+                        pc.menuItem(elementName + "Item", label=elementName, parent=in_parentMenuItem, aob=True, command=tool.getExecuteCode(), **args)
                         pc.menuItem(elementName + SUFFIX_OPTIONBOX, optionBox=True, parent=in_parentMenuItem, command=tool.getShowUICode())
                 else:
                     pc.warning("Can't retrieve instance of tool {0} !".format(toolName))
@@ -314,7 +324,7 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
 
                 folderName = menuFormat(element, local, server)
 
-                tkSubMenu = pc.menuItem(elementName + "Menu", label=folderName, parent=in_parentMenuItem, subMenu=True, tearOff=True)
+                tkSubMenu = pc.menuItem(elementName + "Menu", label=folderName, parent=in_parentMenuItem, subMenu=True, tearOff=True, **args)
                 LASTPATH.append(folderName)
 
                 generateMenu(tkSubMenu, fullpath, in_checkServer, inSearchEngine=inSearchEngine, inIsRoot=False)
@@ -334,17 +344,17 @@ def generateMenu(in_parentMenuItem, in_scriptsPath, in_checkServer=True, inSearc
                 itemName = menuFormat(element, local, server)
                 pathcop=LASTPATH[:]
 
-                elementData = {"name":itemName, "menuPath":pathcop,"desc":"", "code":code, "optionBox":""}
-                
+                elementData = {"name":itemName, "rawName":element, "image":imgPath, "menuPath":pathcop, "category":category, "desc":"", "code":code, "optionBox":""}
+
                 #Extract description/docstring from code
                 start=code.find('\"\"\"')
                 if start !=-1:
                     start+=3
 
                     end=code.find('\"\"\"', start)
-                    elementData["desc"]=code[start:end]
+                    elementData["desc"]=code[start:end].strip()
 
-                pc.menuItem(elementName + "Item", label=itemName, parent=in_parentMenuItem, aob=True, command=code)
+                pc.menuItem(elementName + "Item", label=itemName, parent=in_parentMenuItem, aob=True, command=code, **args)
 
                 optionBox = elementName + SUFFIX_OPTIONBOX+elementExt
                 if optionBox in elements:#optionBox (file)
