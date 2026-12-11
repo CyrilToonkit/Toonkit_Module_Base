@@ -74,6 +74,7 @@ import hashlib
 from string import ascii_lowercase
 
 import tkExpressions as tke
+import maya.cmds as mc
 import pymel.core as pc
 import pymel.core.datatypes as dt
 
@@ -142,6 +143,9 @@ CONDITION_FORMAT = "{0}_{1}_{2}_IFT_{3}_IFF_{4}_Cond"
 
 VELOCITY_FORMAT = "{0}_Vel"
 ANGVELOCITY_FORMAT = "{0}_Angvel"
+
+ACCEL_FORMAT = "{0}_Accel"
+ANGACCEL_FORMAT = "{0}_Angaccel"
 
 UTILITY_TYPES = ["addDoubleLinear", "blendColors",
                 "condition", "curveInfo", "multDoubleLinear", "multiplyDivide",
@@ -459,6 +463,11 @@ def condition(inAttr1, inAttr2, inCriterion=0, inAttrTrue=None, inAttrFalse=None
 
     attrTrueScalar = isinstance(inAttrTrue, (int,float,list,tuple))
     attrFalseScalar = isinstance(inAttrFalse, (int,float,list,tuple))
+
+    if not attrTrueScalar and isinstance(inAttrTrue, str):
+        inAttrTrue = getNode(inAttrTrue)
+    if not attrFalseScalar and isinstance(inAttrFalse, str):
+        inAttrFalse = getNode(inAttrFalse)
 
     outVectors = (attrTrueScalar and isinstance(inAttrTrue, (list,tuple))) or (not attrTrueScalar and not inAttrTrue is None and inAttrTrue.type() in ["double3", "float3"])
 
@@ -1392,8 +1401,11 @@ def keep(inAttr, inName=None, **kwargs):
     types = {
         "double":0,
         "doubleLinear":0,
+        "doubleAngle":0,
         "float":0,
+        "time":0,
         "double3":1,
+        "float3":1,
         "matrix":2,
         None:2,
         "long":0
@@ -1482,6 +1494,20 @@ def velocity(inObj, inRefObj=None, **kwargs):
     return vel
 
 @profiled
+def accel(inObj, inRefObj=None, **kwargs):
+    ref = inRefObj.name() if not inRefObj is None else ""
+    nodeName = reduceName(ACCEL_FORMAT.format(inObj.name()) + ref)
+    if pc.objExists(nodeName) and (not SAFE_FACTORISATION or not "___" in nodeName):
+        return pc.PyNode(nodeName).output3D
+
+    vel = velocity(inObj, inRefObj=None, **kwargs)
+    keptVel = keep(vel)
+
+    accel = sub(vel, keptVel, nodeName)
+
+    return accel
+
+@profiled
 def angularVelocity(inObj, inRefObj=None, **kwargs):
     ref = inRefObj.name() if not inRefObj is None else ""
     nodeName = reduceName(ANGVELOCITY_FORMAT.format(inObj.name()) + ref)
@@ -1507,6 +1533,113 @@ def createAccumulatedVelocity(inObj, inRefObj=None, **kwargs):
     acc = accu(mag)
 
     return acc
+
+@profiled
+def createDelayer(inDelayedAttr, inMaxFrameDelay=200, inName="delay", **kwargs):
+    keepOutputs = []
+
+    baseName = formatAttr(inDelayedAttr, True)
+
+    inputAttr = inDelayedAttr
+    for i in range(inMaxFrameDelay):
+        inputAttr = keep(inputAttr, inName=baseName + "_" + str(i) + "_keep")
+        keepOutputs.append(inputAttr)
+
+    return keepOutputs
+
+@profiled
+def createDelayOnAttr(inAttr, inDelayedAttr, inMaxFrameDelay=200, inName="delay", inDelayAttrName="delay", **kwargs):
+    inAttr = getNode(inAttr)
+
+    keepOutputs = createDelayer(inDelayedAttr, inMaxFrameDelay=inMaxFrameDelay, inName=inName)
+    choice = create("choice", inName=inName + "_" + formatAttr(inAttr, True))
+
+    for i, keep in enumerate(keepOutputs):
+        keep >> choice.input[i]
+
+    nodeName = inAttr.node().name()
+
+    if not mc.attributeQuery(inDelayAttrName, node=nodeName, exists=True):
+        mc.addAttr(nodeName, longName=inDelayAttrName, attributeType="short", defaultValue=1, minValue=1, maxValue=inMaxFrameDelay, keyable=True)
+
+    add(nodeName + "." + inDelayAttrName, -1) >> choice.selector
+
+    choice.output >> getNode(inAttr)
+    
+    return choice
+
+@profiled
+def playRandomly(inTimeAttr, inAnimlength=None, inControlObj="random_Ctrl", inFrequencyName="frequency", inFrequencyDefault=1.0, inSeedName="seed", inSeedDefault=0, inStartFrameName="startFrame", inStartFrameDefault=1):
+    inAnimlength = inAnimlength or (mc.keyframe(inTimeAttr.split(".")[0], time=(), query=True, timeChange=True)[-1] + 1)
+
+    baseName = inTimeAttr.split(".")[0]
+
+    #Create controls/attributes if needed
+    #==============================================
+    if not mc.objExists(inControlObj):
+        mc.group(name=inControlObj, empty=True, world=True)
+
+    #frequency
+    if not mc.attributeQuery(inFrequencyName, node=inControlObj, exists=True):
+        mc.addAttr(inControlObj, longName=inFrequencyName, attributeType="float", defaultValue=inFrequencyDefault, minValue=0, keyable=True)
+
+    #seed
+    if not mc.attributeQuery(inSeedName, node=inControlObj, exists=True):
+        mc.addAttr(inControlObj, longName=inSeedName, attributeType="short", defaultValue=inSeedDefault, keyable=False)
+
+    #startFrame
+    if not mc.attributeQuery(inStartFrameName, node=inControlObj, exists=True):
+        mc.addAttr(inControlObj, longName=inStartFrameName, attributeType="short", defaultValue=inStartFrameDefault, keyable=True)
+
+    controlObjNode = getNode(inControlObj)
+    timeAttrNode = getNode(inTimeAttr)
+
+    #time
+    outTime = mc.ls(type="time")[0] + ".outTime"
+
+    #startPlay trigger
+    startPlay_noise_cond = create("condition", inName=baseName + "_startPlay_noise_cond")
+    startPlay_noise_cond.operation.set(4)#<
+    startPlay_noise_cond.secondTerm.set(0.8)
+    startPlay_noise_cond.colorIfTrueR.set(1)
+    startPlay_noise_cond.colorIfFalseR.set(0)
+
+    #Noise for the trigger
+    code = baseName + "_startPlay_noise_cond.firstTerm = 0.5 + noise(time * {0}.{1}, {0}.{2})/2".format(inControlObj, inFrequencyName, inSeedName)
+
+    startPlay_noise = mc.expression(s=code, name=baseName + "_startPlay_noise")
+
+    #make the animation player last at least the duration of the anim
+    playAnim_tkKeep = keep(startPlay_noise_cond.outColorR, inName=baseName + "_playAnim_tkKeep").node()
+    playAnim_tkKeep.immediate.set(True)
+    mc.disconnectAttr(startPlay_noise_cond.outColorR.name(), playAnim_tkKeep.inputX.name())
+    startPlay_noise_cond.outColorR >> playAnim_tkKeep.refresh
+    controlObjNode.attr(inStartFrameName) >> playAnim_tkKeep.startFrame
+
+    playAnim_iter_tkKeep = keep(playAnim_tkKeep.iterations).node()
+    playAnim_iter_tkKeep.immediate.set(True)
+    startPlay_noise_cond.outColorR >> playAnim_iter_tkKeep.refresh
+    controlObjNode.attr(inStartFrameName) >> playAnim_iter_tkKeep.startFrame
+
+    iterSubstracted = sub(playAnim_tkKeep.iterations, playAnim_iter_tkKeep.outputX)
+
+    sup1Cond = condition(iterSubstracted, 1, inCriterion=">=", inAttrTrue=1, inAttrFalse=0)
+    inf12Cond = condition(iterSubstracted, inAnimlength, inCriterion="<", inAttrTrue=1, inAttrFalse=0)
+
+    sup1Cond_And_inf12Cond = boolAnd(sup1Cond, inf12Cond)
+    keepPlayingCond = condition(sup1Cond_And_inf12Cond, 0, inCriterion="==", inAttrTrue=outTime, inAttrFalse=0)
+
+    #Time delta
+    timeKeep = keep(outTime).node()
+    controlObjNode.attr(inStartFrameName) >> timeKeep.startFrame
+
+    timeSubstracted = sub(outTime, timeKeep.outputX)
+
+    #TimeAccu
+    timeAccu = accu(timeSubstracted, inName=baseName + "_frame_Accu").node()
+    keepPlayingCond >> timeAccu.startFrame
+
+    timeAccu.output >> timeAttrNode
 
 @profiled
 def createExtremumSystem(inAttrs, inMinimum=True, **kwargs):
