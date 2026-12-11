@@ -33,6 +33,11 @@ import maya.cmds as mc
 
 import tkMayaCore as tkc
 
+try:
+    basestring
+except:
+    basestring = str
+
 __author__ = "Cyril GIBAUD - Toonkit"
 
 WAVETIME = 0.1
@@ -83,7 +88,7 @@ OLDPREF = False
 
 def logVerbose(inString):
     if VERBOSE:
-        print inString
+        print(inString)
 
 def sortCurWaves(posRef, curPosWave, negRef, curNegWave, posInfo, negInfo):
     global TABLE
@@ -97,7 +102,7 @@ def sortCurWaves(posRef, curPosWave, negRef, curNegWave, posInfo, negInfo):
     rangeNbComps = range(nbComps)
     if nbComps > 1:
         if VERBOSE:
-            print "Waves longer than 1, arrangement required !! (",posRef, ":", curPosWave, negRef, ":", curNegWave, ")"
+            print("Waves longer than 1, arrangement required !! (",posRef, ":", curPosWave, negRef, ":", curNegWave, ")")
 
         if nbComps > MAXWAVELENGTH:
             #Fill table ?
@@ -169,7 +174,7 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
     global TABLE
 
     if VERBOSE:
-        print "getTable({0}, inCenterIDs={1}, inAxis={2}, inShowWavesTime={3}, inCenterTol={4})".format(inMesh, inCenterIDs, inAxis, inShowWavesTime, inCenterTol)
+        print("getTable({0}, inCenterIDs={1}, inAxis={2}, inShowWavesTime={3}, inCenterTol={4})".format(inMesh, inCenterIDs, inAxis, inShowWavesTime, inCenterTol))
 
     #inMesh should become "inMeshes"
     #initial selection should ba able to be considered "split" (on different meshes, or on different places of the same mesh)
@@ -192,7 +197,7 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
     maxIter = max(MINITER, numVertices * MAXITERRATIO) 
 
     if VERBOSE:
-        print "{0} have {1} vertices, topology parsing should be complete in max {2} iterations...".format(node.name(), numVertices, maxIter)
+        print("{0} have {1} vertices, topology parsing should be complete in max {2} iterations...".format(node.name(), numVertices, maxIter))
 
     if pc.control("symProgressBar", exists=True):
         pc.control("symProgressBar", edit=True, visible=True)
@@ -211,7 +216,7 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
 
     if isSplit:
         if VERBOSE:
-            print "Working split with {0}({1}) and {2}({3})".format(nodes[0], inCenterIDs[0], nodes[1], inCenterIDs[1])
+            print("Working split with {0}({1}) and {2}({3})".format(nodes[0], inCenterIDs[0], nodes[1], inCenterIDs[1]))
 
     #TABLE : -2 = Not managed, -1 = Managed (not matched yet or know asymmetrical), i=i = Center, i>=0 = Symmetric
     TABLE = []
@@ -255,10 +260,10 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
         vertsInfos.append(vertInfo)
 
     if VERBOSE and inCenterIDs == None:
-        print "strict position based strategy"
-        print "centerIds",centerIds
-        print "posIds",posIds
-        print "negIds",negIds
+        print("strict position based strategy")
+        print("centerIds",centerIds)
+        print("posIds",posIds)
+        print("negIds",negIds)
 
     if not isSplit:
         if inCenterIDs != None:
@@ -268,9 +273,9 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
                 TABLE[centerID] = centerID
 
             if VERBOSE:
-                print "most offseted based strategy"
-                print "nb Center points", len(centerIds)
-                print "centerIds",centerIds
+                print("most offseted based strategy")
+                print("nb Center points", len(centerIds))
+                print("centerIds",centerIds)
 
     managedCount += len(centerIds)
     pc.progressBar(gMainProgressBar, edit=True, step=len(centerIds))
@@ -369,10 +374,10 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
     pc.progressBar(gMainProgressBar, edit=True, step=len(posWave) + len(negWave))
 
     if VERBOSE:
-        print "posWave",posWave
-        print "negWave",negWave
-        print "Wave 1 reached"
-        print "Nodes",nodes
+        print("posWave",posWave)
+        print("negWave",negWave)
+        print("Wave 1 reached")
+        print("Nodes",nodes)
 
     if inShowWavesTime > 0:
         verts = []
@@ -385,7 +390,7 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
     count = 0
     while len(posWave) + len(negWave) > 0:
         if count >= maxIter:
-            print "maxIter reached : ", count, " iterations !!"
+            print("maxIter reached : ", count, " iterations !!")
             break
 
         posNextWave = []
@@ -459,17 +464,17 @@ def getTable(inMesh, inCenterIDs=None, inAxis=0, inShowWavesTime=WAVETIME, inCen
         count += 1
 
         if VERBOSE:
-            print "Wave {0} reached".format(count+1)
+            print("Wave {0} reached".format(count+1))
 
     if VERBOSE:
-        print "TABLE",TABLE
+        print("TABLE",TABLE)
 
     pc.progressBar(gMainProgressBar, edit=True, endProgress=True)
 
     if gMainProgressBar == "symProgressBar":
         pc.control("symProgressBar", edit=True, visible=False)
         
-    print "Successfully parsed {0} in {1} iterations.".format(node.name(), count+1)
+    print("Successfully parsed {0} in {1} iterations.".format(node.name(), count+1))
 
     #Store symMap on mesh
     writeMaps(nodes, TABLE, locTable, numVertices)
@@ -675,7 +680,7 @@ def getTolerance():
     try:
         return float(val)
     except:
-        print val
+        print(val)
 
     return None
 
@@ -782,7 +787,7 @@ def symSymMeshBTClick(*args):
     strategy = 1
     strategyText = pc.optionMenu("symRuleDD", query=True, value=True)
 
-    print "strategyText",strategyText
+    print("strategyText",strategyText)
     if strategyText in strategiesTexts:
         strategy=strategiesTexts[strategyText]
     
@@ -895,13 +900,13 @@ def connectControls():
 
 def selectionChanged():
     if VERBOSE:
-        print "selectionChanged !"
+        print("selectionChanged !")
 
     initUI()
 
 def uiDeleted():
     if VERBOSE:
-        print "uiDeleted !"
+        print("uiDeleted !")
 
     if OLDPREF != None and OLDPREF != pc.selectPref(query=True, trackSelectionOrder=True):
         pc.selectPref(trackSelectionOrder=OLDPREF)
