@@ -135,7 +135,10 @@ except:
             theSum += inItem
         return theSum / len(inArray)
     mean = meanFunction
+import inspect
+
 import maya.cmds as cmds
+import maya.mel as mel
 import pymel.core as pc
 import pymel.core.general as pm
 import pymel.core.system as pmsys
@@ -155,11 +158,13 @@ import OscarZmqMayaString as ozms
 import PAlt as palt
 import tkMayaTools.ToonkitMayaCore as ToonkitMayaCore
 import tkNodeling as tkn
+import tkSetViewportValues
 
 from Toonkit_Core import tkLogger
 
 __author__ = "Cyril GIBAUD - Toonkit"
 
+#Section Constants
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ____                _              _       
   / ___|___  _ __  ___| |_ __ _ _ __ | |_ ___ 
@@ -316,7 +321,15 @@ TOOL = None
 
 HELP_LIST = []
 
-# tkDecorators
+#Section Decorators/Contexts
+'''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
+  ____                           _                      __   ____            _            _       
+ |  _ \  ___  ___ ___  _ __ __ _| |_ ___  _ __ ___     / /  / ___|___  _ __ | |_ _____  _| |_ ___ 
+ | | | |/ _ \/ __/ _ \| '__/ _` | __/ _ \| '__/ __|   / /  | |   / _ \| '_ \| __/ _ \ \/ / __/ __|
+ | |_| |  __/ (_| (_) | | | (_| | || (_) | |  \__ \  / /   | |__| (_) | | | | ||  __/>  <| |_\__ \
+ |____/ \___|\___\___/|_|  \__,_|\__\___/|_|  |___/ /_/     \____\___/|_| |_|\__\___/_/\_\\__|___/
+
+ '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''                                                                                                 
 def noUndos(func):
     def wrapper(*args, **kwargs):
         _exception = None
@@ -333,6 +346,47 @@ def noUndos(func):
         return rslt
     return wrapper
 
+class NoUndos(object):
+    """Simple context that skip undos"""
+    def __init__(self):
+        super().__init__()
+        self.oldUndoState = cmds.undoInfo(q=True, state=True)
+
+    def __enter__(self):
+        cmds.undoInfo(state=False)
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        cmds.undoInfo(state=self.oldUndoState)
+
+class UndoChunk(object):
+    """Simple context that creates an undo chunk"""
+    def __init__(self):
+        super().__init__()
+
+    def __enter__(self):
+        """
+        Force the undo to active and create a chunk for the operations in the context
+        """
+        if not cmds.undoInfo(state=True, query=True):
+            cmds.undoInfo(stateWithoutFlush=True)
+
+        cmds.undoInfo(openChunk=True)
+        #Add a first, non-destructive undoable operation
+        oldSel = cmds.ls(sl=True)
+        if len(oldSel) > 0:
+            cmds.select(clear=True)
+            cmds.select(oldSel, noExpand=True)
+        else:
+            cmds.select(cmds.ls(assemblies=True)[0])
+            cmds.select(clear=True)
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """
+        Close the undo chunk 
+        """
+        cmds.undoInfo(closeChunk=True)
+
+#Section Helpers
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _   _      _                     
  | | | | ___| |_ __   ___ _ __ ___ 
@@ -356,6 +410,10 @@ def getTool():
 
     return TOOL
 
+
+def getResource(inName):
+    return tc.getResource(inName)
+
 def getType(inPyNode):
     if isinstance(inPyNode, pm.Component):
         if isinstance(inPyNode, pm.MeshVertex):
@@ -373,6 +431,8 @@ def getType(inPyNode):
     return None
 
 def getNode(inObj, inRobust=True, inVerbose=True, inConsiderNs=False):
+    if isinstance(inObj, pc.general.PyNode):
+        return inObj
 
     if isinstance(inObj, basestring):
         if not inRobust or "|" in inObj:
@@ -484,7 +544,7 @@ for i in range(3):
     print i
 print stopTimer("Coco")
 """
-
+@tc.deprecated("Use Toonkit_Core.tkCore.startTimer instead")
 def startTimer(inName, inReset=False):
     global TIMERS
     if inReset or not inName in TIMERS:
@@ -493,7 +553,7 @@ def startTimer(inName, inReset=False):
     TIMERS[inName]["runs"]=True
     TIMERS[inName]["date"]=default_timer()
     
-
+@tc.deprecated("Use Toonkit_Core.tkCore.startTimer instead")
 def stopTimer(inName, inLog=False, inReset=False):
     elapsed = 0.0
 
@@ -525,7 +585,29 @@ def compileLists(l1, l2, l1items, l2items):
         
     return lst
 
+class TimedProgressBar(tc.TimedProgressBar):
+    def _getMainProgressBar(self):
+        return mel.eval('$tmp = $gMainProgressBar')        
 
+    def _beginProgress(self):
+        cmds.progressBar( self.progressBarControl,
+        edit=True,
+        beginProgress=True,
+        isInterruptable=self.isInterruptable,
+        status=self.status,
+        maxValue=self.maxValue)    
+
+    def _step(self, step=1):
+        cmds.progressBar(self.progressBarControl, edit=True, step=step)
+
+    def _writeStatus(self, text):
+        cmds.progressBar(self.progressBarControl, edit=True, status=text)
+
+    def _isCancelled(self):
+        return cmds.progressBar(self.progressBarControl, query=True, isCancelled=True )
+
+    def _endProgress(self):
+        cmds.progressBar(self.progressBarControl, edit=True, endProgress=True)
 """
 print "all_body",len(all_body),all_body
 dupes = getDuplicates(all_body)
@@ -601,6 +683,20 @@ def getElementsDelta(inList1, inList2):
             rslt[1].append(item)
 
     return rslt
+
+def sanitizeObjList(inObjList, inAddNamespace="", inVerbose=True):
+    sanitized = []
+    missing = []
+    for n in inObjList:
+        if cmds.objExists(inAddNamespace + n):
+            sanitized.append(inAddNamespace + n)
+        elif inVerbose:
+            missing.append(inAddNamespace + n)
+
+    if len(missing) > 0:
+        cmds.warning("Some objects can't be found : " + ",".join(missing))
+
+    return sanitized
 
 def pickLog(inText="", inHelpLineDelay=0):
     log(inText, 3, True, inHelpLineDelay=inHelpLineDelay)
@@ -745,6 +841,292 @@ def getNamespace(inObject):
     else:
         return  CONST_NSSEP.join(inObject.split(CONST_NSSEP)[:-1]) + CONST_NSSEP
 
+def reprInstance(inInstance):
+    membersDict = {key:value for key, value in inInstance.__dict__.items() if not key.startswith('__') and not callable(key)}
+
+    return "{}({})".format(inInstance.__class__.__name__, ",".join([str(key) + "=" + str(value) for key, value in membersDict.items()]))
+
+class argDoctor(object):
+    def __init__(self, inArgIndex=0, inTypes=None, inUseSel=False, inIsSceneObject=False, inCheckExists=True, inLength=1, inMessage="Invalid argument !"):
+        self.index = inArgIndex
+        self.types = inTypes
+        self.useSelection = inUseSel
+        self.isSceneObject = inIsSceneObject or inUseSel
+        self.checkExists = inCheckExists and self.isSceneObject
+        self.length = inLength
+        self.message = inMessage
+
+        self.argName = None
+        self.functionName = None
+
+        if not self.types is None and not isinstance(self.types, (list, tuple)):
+            self.types = [self.types]
+
+    def __repr__(self):
+        return reprInstance(self)
+
+    def getMessage(self, inWrongType=None, inCustomMessage=None):
+        if not inWrongType is None:
+            return "{} (function '{}', arg {} [{}] : expected type(s) '{}', found '{}'{})".format(self.message, self.functionName, self.index, self.argName, ",".join(self.types), inWrongType, "" if inCustomMessage is None else ", " + inCustomMessage)
+
+        return self.message + " (index '{}'{})".format(self.index, "" if inCustomMessage is None else ", " + inCustomMessage)
+
+    def getArgType(self, inArg):
+        objType = None
+
+        if not self.isSceneObject:#python type
+            objType = type(inArg).__name__
+
+            if objType in ("list", "tuple") and len(inArg) > 0:
+                objType += "." + type(inArg[0]).__name__
+
+        else:#dcc type
+            objType = cmds.nodeType(inArg)
+
+            if objType == "transform":
+                shapeType = None
+
+                shapes = cmds.listRelatives(inArg, shapes=True)
+                if not shapes is None and len(shapes) > 0:
+                    shapeType = cmds.nodeType(shapes[0])
+
+                if not shapeType is None:
+                    objType += "." + shapeType
+
+        return objType
+
+    def checkArg(self, inArg, inCheckExists=None):
+        inCheckExists = inCheckExists or self.checkExists
+
+        args = inArg
+        if not isinstance(args, (list, tuple)):
+            args = [args]
+
+        unmatching = []
+        wrongType = None
+        
+        for obj in args:
+            matchesOne = False
+            wrongType = None
+            
+            if inCheckExists and not cmds.objExists(obj):
+                unmatching.append(obj)
+                continue
+            
+            argType = self.getArgType(obj)
+                        
+            if self.types is None:
+                if inCheckExists and not cmds.objExists(obj):
+                    wrongType = "Unexistent scene object"
+                else:
+                    matchesOne = True
+            else:
+                for okType in self.types:
+                    if argType == okType:
+                        matchesOne = True
+                        break
+    
+                    #Manage subtypes
+    
+                    objOkType = okType
+                    objOkSubType = None
+                    if "." in okType:
+                        objOkType, objOkSubType = okType.split(".")
+    
+                    objType = argType
+                    objSubType = None
+                    if "." in argType:
+                        objType, objSubType = argType.split(".")
+    
+                    #If subType is not provided for checking and base types matches, consider it's ok
+                    if objOkSubType is None and objType == objOkType:
+                        matchesOne = True
+                        break
+    
+                    wrongType = argType
+
+            if not matchesOne:
+                unmatching.append(obj)
+
+        if len(unmatching) > 0:
+            args = [x for x in args if not x in unmatching]
+
+        if len(args) == 0:
+            return inArg, wrongType
+
+        if isinstance(inArg, (list, tuple)) and len(args) < len(inArg):
+            tkLogger.warning("Some objects in the collection did not match type requirements and were removed : " + ",".join(unmatching))
+            inArg = args
+
+        return inArg, None
+
+def argValidator(*argDoctors):
+    """
+    #EXAMPLES / TEST CODE
+
+    cmds.select(["persp", "top", "defaultLightSet"], r=True, noExpand=True)
+
+    #Example of two "selectable" arguments of type transform
+    @argValidator(argDoctor(0, inTypes="transform", inUseSel=True), argDoctor(1, inTypes="transform", inUseSel=True))
+    def printName(inObj=None, inTarget=None):
+        print(" printName inObj", inObj)
+        print(" printName inTarget",inTarget)
+        
+    printName()
+    print("-"*20)
+    printName(inTarget="playbill:LocalSRT_Main_Ctrl")
+    print("-"*20)
+    printName("playbill:Body_Main_Ctrl", "playbill:LocalSRT_Main_Ctrl")
+    print("-"*20)
+    printName(inObj="playbill:Body_Main_Ctrl", inTarget="playbill:LocalSRT_Main_Ctrl")
+    print("-"*20)
+
+    #Example of a "selectable" list argument of type "cameraTransform" (a transform containing a camera)
+    @argValidator(argDoctor(inArgIndex=0, inLength=0, inTypes="transform.camera", inUseSel=True))
+    def printNames(inObjs=None):
+        for obj in inObjs:
+            print(" printNames " + obj)
+
+    printNames()
+    print("-"*20)
+    printNames(["persp", "top", "unexistingObjectName"])
+    print("-"*20)
+
+    #Example of an "unselectable" argument of type float
+    @argValidator(argDoctor(inArgIndex=0, inTypes="float"))
+    def surface_area_of_cube(edge_length):
+        return f"The surface area of the cube is {6 * edge_length ** 2}."
+      
+    print(surface_area_of_cube(1.0))
+    print("-"*20)
+    #This will throw 
+    print(surface_area_of_cube("Coco"))
+    print("-"*20)
+    """
+    def argValidatorDecorator(function):
+        def wrapper(*args, **kwargs):
+            args = list(args)
+            ## DeprecationWarning: inspect.getargspec() is deprecated since Python 3.0, use inspect.signature() or inspect.getfullargspec()"
+            argsSpec = inspect.getargspec(function)
+            
+            sel = None
+            for i, argDoctor in enumerate(argDoctors):
+                argDoctor.functionName = function.__name__
+                tkLogger.debug(argDoctor)
+
+                #ArgIndex consistency
+                assert len(argsSpec.args) > argDoctor.index, "Function does not have a {0}th argument !".format(argDoctor.index)
+               
+                nPositionals = len(argsSpec.args) - len(argsSpec.defaults or [])
+                
+                #Find if, and how, the argument was provided
+                argDoctor.argName = argsSpec.args[argDoctor.index]
+                currentArg = None
+                
+                if len(argsSpec.args) > nPositionals and len(args) > argDoctor.index:
+                    currentArg = argDoctor.index
+                else:
+                    if not kwargs.get(argDoctor.argName) is None:
+                         currentArg = argDoctor.argName
+
+                if currentArg is None:
+                    if argDoctor.useSelection:
+                        #Replace arg with selection !
+                        if sel is None:
+                            sel = cmds.ls(sl=True)
+
+                        #Selection length consistency
+                        assert len(sel) > (1 if argDoctor.length == 0 else argDoctor.length) - 1, argDoctor.getMessage()
+                        
+                        selCandidate = sel[0]
+                        if argDoctor.length != 1:
+                            if argDoctor.length == 0:
+                                #Take as much selection as possible, keeping enough for other arguments
+                                remainingSelLength = len(sel)
+                                for remainingArgDoctor in argDoctors[i + 1:]:
+                                    remainingSelLength -= remainingArgDoctor.length
+
+                                selCandidate = sel[:remainingSelLength]
+                            else:
+                                selCandidate = sel[:argDoctor.length]
+
+                            #Arg length consistency
+                            assert len(selCandidate) > 0, argDoctor.getMessage(inCustomMessage="No valid objects found for 'list' argument")
+
+                        selCandidate, wrongType = argDoctor.checkArg(selCandidate, inCheckExists=False)
+
+                        if wrongType is None:
+                            tkLogger.debug("Selection picked " + argDoctor.argName + " " + str(selCandidate))
+                            kwargs[argDoctor.argName] = selCandidate
+                            tkLogger.debug("Old sel " + str(sel) + " new sel " + str(sel[len(selCandidate):]))
+                            if argDoctor.length == 1:
+                                sel = sel[1:]
+                            else:
+                                sel = sel[len(selCandidate):]
+                        else:
+                            raise TypeError(argDoctor.getMessage(inWrongType=wrongType))
+                    else:
+                        selCandidate, wrongType = argDoctor.checkArg(args[argDoctor.index], inCheckExists=False)
+                        if not wrongType is None:
+                            raise TypeError(argDoctor.getMessage(inWrongType=wrongType))
+                else:
+                    #Validate given args
+                    argCollection = args if isinstance(currentArg, int) else kwargs
+                    selCandidate, wrongType = argDoctor.checkArg(argCollection[currentArg], inCheckExists=False)
+                    if not wrongType is None:
+                        raise TypeError(argDoctor.getMessage(inWrongType=wrongType))
+                    
+                    argCollection[currentArg] = selCandidate
+
+            result = function(*args, **kwargs)
+
+            return result
+        return wrapper
+    return argValidatorDecorator
+
+def typedPrompt(inTitle="Please input a {type} value", inMessage="", inDefault=1.0, inMin=None, inMax=None):
+    if not om.MGlobal.mayaState() == om.MGlobal.kInteractive:
+        return inDefault
+        
+    thisType = type(inDefault)
+    
+    vars_dict = {
+        "type":thisType.__name__,
+        "default":inDefault,
+        "min":inMin,
+        "max":inMax,
+    }
+    
+    inTitle = inTitle.format(**vars_dict)
+    inMessage = inMessage.format(**vars_dict)
+    
+    tkLogger.debug("typedPromptDialog " + str(vars_dict))
+    
+    while(True):
+        result = cmds.promptDialog(
+                title=inTitle,
+                message=inMessage,
+                text=str(inDefault),
+                button=['OK', 'Cancel'],
+                defaultButton='OK',
+                cancelButton='Cancel',
+                dismissString='Cancel')
+    
+        if result == 'OK':
+            value = cmds.promptDialog(query=True, text=True)
+            
+            if thisType == str:
+                return value
+            else:
+                try:
+                    value = thisType(ast.literal_eval(value))
+                    return value
+                except:
+                    tkLogger.warning("Can't read '{0}' as a {1}".format(value, thisType.__name__))
+        else:
+            return None
+
+#Section Scene Management
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____                        __  __                                                   _   
  / ___|  ___ ___ _ __   ___  |  \/  | __ _ _ __   __ _  __ _  ___ _ __ ___   ___ _ __ | |_ 
@@ -754,6 +1136,9 @@ def getNamespace(inObject):
                                                        |___/                               
 
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
+def stripNamespace(inObject):
+    return inObject.split(":")[-1]
+
 def addNamespace(inNs):
     """
     Add a namespace if it does not exists
@@ -842,8 +1227,9 @@ def getRigName(inName):
 
 def renameFromMapping(inRenamings, inRememberOldName=True):
     for origName, newName in inRenamings.items():
-        origObject = getNode(origName)
+        origObject = getNode(origName, inConsiderNs=True)
         if not origObject is None:
+            #print(str(origObject.namespace) + newName)
             origObject.rename(str(origObject.namespace()) + newName)
 
 def renameRemember(inObj, inName, inRememberOldName=True):
@@ -861,7 +1247,7 @@ def renameRemember(inObj, inName, inRememberOldName=True):
     inObj.rename(inName)
 
 def restoreNames(inCleanAttrs=True):
-    objs = [a.node() for a in pc.ls("*.nameOrig")]
+    objs = list(set([a.node() for a in pc.ls("::*.nameOrig")]))
 
     for obj in objs:
         obj.rename(obj.nameOrig.get())
@@ -1191,6 +1577,14 @@ def removeUnknownNodes():
 def deleteUnusedNodes(inSafeAddDoubles=False):
     tkn.deleteUnusedNodes(inSafeAddDoubles=inSafeAddDoubles)
 
+def removeUnusedPlugins(inLog=False):
+    unknownPlugins = cmds.unknownPlugin(q=True, list=True) or []
+    if len(unknownPlugins) > 0:
+        for unknownPlug in unknownPlugins:
+            cmds.unknownPlugin(unknownPlug, r=True)
+        if inLog:
+            tkLogger.warning("Unknown plugins removed ({0})".format(",".join(unknownPlugins)))
+
 #todo add an option to consider upwards hierarchy (PyNode.getAllParents())
 def isVisibleAfterAll(inObj, inDownStream=True, inUpStream=True):
     parent = None
@@ -1270,7 +1664,7 @@ def getSoftSelections(opacityMult=1.0, inMergePerDag=True):
         # get currently active soft selection
         OpenMaya.MGlobal.getRichSelection(richSel)
     except:
-        raise Exception('Error getting rich selection.')
+        return []
 
     richSelList = OpenMaya.MSelectionList()
     richSel.getSelection(richSelList)
@@ -1312,6 +1706,79 @@ def getSoftSelections(opacityMult=1.0, inMergePerDag=True):
 
     return opacities
 
+def getRichType(obj):
+    objType = cmds.nodeType(obj)
+    objShapeType = None
+    
+    objShape = (cmds.listRelatives(obj, shapes=True) or [None])[0]
+    if objShape is not None:
+        objShapeType = cmds.nodeType(objShape)
+    
+    return objType, objShapeType
+    
+def objectMatchesRichType(inStrRichType, inObj):
+    requiredType = inStrRichType
+    requiredSubType = None
+    if "." in inStrRichType:
+        requiredType, requiredSubType = inStrRichType.split(".")
+        
+    objType = cmds.nodeType(inObj)
+    if objType != requiredType:
+        return False
+        
+    if requiredSubType is not None:
+        objShapeType = None
+        
+        objShape = (cmds.listRelatives(inObj, shapes=True) or [None])[0]
+        if objShape is not None:
+            objShapeType = cmds.nodeType(objShape)
+           
+        if objShapeType != requiredSubType:
+            return False
+
+    return True
+
+def objectMatchesRichTypes(inRichTypes, inObj):
+    if not tc.is_iterable(inRichTypes):
+        inRichTypes = [inRichTypes]
+
+    for richType in inRichTypes:
+        if objectMatchesRichType(richType, inObj):
+            return True
+    
+    return False
+
+def regLs(inNamePattern, type=None, excludeType=None, exactType=None):
+    """_summary_
+
+    Args:
+        inNamePattern (_type_): _description_
+        type (_type_, optional): _description_. Defaults to None.
+        excludeType (_type_, optional): _description_. Defaults to None.
+        exactType (_type_, optional): _description_. Defaults to None.
+
+    Returns:
+        _type_: _description_
+
+    Example usage :
+        EYES_REG = r"^(Left|Right)_Eye_\d{1,3}$"
+        mc.select(regLs(EYES_REG))
+    """
+    regex = re.compile(inNamePattern.replace("::", ""))
+
+    lsArgs = {}
+    if not type is None:
+        lsArgs["type"] = type
+    elif not excludeType is None:
+        lsArgs["excludeType"] = excludeType
+    elif not exactType is None:
+        lsArgs["exactType"] = exactType
+
+    print(tc.regex_to_wildcard(inNamePattern))
+
+    return list(filter(partial(tc.matchesRegex, regex), cmds.ls(tc.regex_to_wildcard(inNamePattern), **lsArgs)))
+
+#Section Execute from selection
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _____                     _          __                                _           _   _             
  | ____|_  _____  ___ _   _| |_ ___   / _|_ __ ___  _ __ ___    ___  ___| | ___  ___| |_(_) ___  _ __  
@@ -1589,7 +2056,7 @@ def pickSession(inFuncName="printExecuteError", inObjectsMin=0, inObjectsMax=0, 
             pc.optionVar(intValue=(OPT_PICKCOUNTER, selLen))
         addObjectsToPicked(sel, False)
 
- 
+ #Section Transforms
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _____                     __                          
  |_   _| __ __ _ _ __  ___ / _| ___  _ __ _ __ ___  ___ 
@@ -2116,7 +2583,7 @@ def getConnected(inNode, inCustomChannels=None, inUseTransforms=True):
 def isConnected(inNode, inCustomChannels=None, inUseTransforms=True):
     return len(getConnected(inNode, inCustomChannels=inCustomChannels, inUseTransforms=inUseTransforms)) > 0
 
-
+#Section Hierarchy
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _   _ _                         _           
  | | | (_) ___ _ __ __ _ _ __ ___| |__  _   _ 
@@ -2372,6 +2839,7 @@ def getProperties(node):
 def getProperty(node, strName):
     return getNode(node + "_" + strName)
 
+#Section Rig objects creation
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____  _               _     _           _                             _   _             
  |  _ \(_) __ _    ___ | |__ (_) ___  ___| |_ ___    ___ _ __ ___  __ _| |_(_) ___  _ __  
@@ -2616,7 +3084,7 @@ def setObjectColor(node, color, onTransform=False):
             pc.setAttr(node.name() + ".overrideEnabled", 1)
             pc.setAttr(node.name() + ".overrideColor", mayaColorId)
 
-def clearObjectColor(node):
+def clearObjectColor(node, onTransform=False):
     if node.type() == "transform":
         shape = node.getShape()
         if shape == None:
@@ -3314,6 +3782,7 @@ def getExternalLinks(inRoot, inChildren=True, inSource=True, inDestination=True,
 
     return (extInputs, extOutputs)
 
+#Section Constraints
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ____                _             _       _       
   / ___|___  _ __  ___| |_ _ __ __ _(_)_ __ | |_ ___ 
@@ -4146,7 +4615,7 @@ def substShapes(inObject, inRef):
     
     pc.delete(inRef)
 
-
+#Section Geometry
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
    ____                           _              
   / ___| ___  ___  _ __ ___   ___| |_ _ __ _   _ 
@@ -4275,7 +4744,9 @@ def complexity (inObj):
 
     """
  
-    nVerts = pc.polyEvaluate(inObj, vertex=True)
+    nVerts = 0
+    for shape in inObj.getShapes(noIntermediate=True):
+        nVerts += pc.polyEvaluate(shape, vertex=True)
     bb = inObj.getBoundingBox()
     volume = bb.width()*bb.depth()*bb.height()
     
@@ -4349,6 +4820,28 @@ def polyReduceComplexity (inObj, inMinComplx, inMaxComplx, inMinPercent = 0, inM
                     except:
                         pc.warning("Can't reduce " + inObj)
     return
+
+def diagnoseMeshes(inMeshes=None):
+    diag = []
+    
+    inMeshes = inMeshes or cmds.ls(sl=True) or cmds.ls(type="mesh")
+    
+    #Make sure we only have tranform objects with a "mesh" shape
+    cleanMeshes = []
+    for mesh in inMeshes:
+        nodeType = cmds.nodeType(mesh) 
+        if nodeType == "transform" and len(cmds.listRelatives(mesh, shapes=True)) > 0:
+            cleanMeshes.append(mesh)
+        elif nodeType == "mesh":
+            cleanMeshes.append(cmds.listRelatives(mesh, parent=True)[0])
+
+    inMeshes = list(set(cleanMeshes))
+
+    for mesh in inMeshes:
+        meshNode = getNode(mesh)
+        diag.append([mesh, cmds.polyEvaluate(mesh, vertex=True), complexity(meshNode)])
+
+    return diag
 
 POLYTOPOLY = "PolyToPoly"
 POINTTOPOINT = "PointToPoint"
@@ -4451,6 +4944,7 @@ def serializeComponents(inIndices, inComponentTag="f"):
 
     return inFacesStrs
 
+#Section Deformation
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____        __                            _   _             
  |  _ \  ___ / _| ___  _ __ _ __ ___   __ _| |_(_) ___  _ __  
@@ -4584,17 +5078,13 @@ def setWeights(inObject, inInfluences=[], inValues=[], inMode=0, inOpacity=1.0, 
     valLength = len(inValues)
     infLength = len(inInfluences)
 
-    if infLength == 0:
-        pc.warning(inObject.name() + " : Invalid parameters, influences can't be empty !")
-        return
-
     #print "setWeights : %s, %s, %s" % (inObject.name(), str(inInfluences), str(inValues))
 
     oldInfs = None
     oldWeights = None
 
     if skin != None:
-        if infLength == 0 and inValues == 0:
+        if infLength == 0 and valLength == 0:
             #detach
             pc.skinCluster(skin, edit=True, unbind=True)
             return 
@@ -4605,6 +5095,10 @@ def setWeights(inObject, inInfluences=[], inValues=[], inMode=0, inOpacity=1.0, 
 
         #detach
         pc.skinCluster(skin, edit=True, unbind=True)
+
+    if infLength == 0:
+        pc.warning(inObject.name() + " : Invalid parameters, influences can't be empty !")
+        return
 
     ns = inObject.namespace()
 
@@ -5279,10 +5773,19 @@ def loadSkin(inSkin, inObject=None, inZeroInfs=None, inMode=0, inOpacity=1.0, in
     ns = obj.namespace()
     infs = []
 
-    if cmds.objExists(ns + inSkin[1][0]):
-        infs = [ns + inf for inf in inSkin[1]]
-    elif cmds.objExists(inSkin[3] + inSkin[1][0]):
-        infs = [inSkin[3] + inf for inf in inSkin[1]]
+    possibleNss = [ns, inSkin[3]]
+    infNs = None
+
+    for infShortName in inSkin[1]:
+        if not infNs is None:
+            break
+
+        for nsCandidate in possibleNss:
+            if cmds.objExists(nsCandidate + infShortName):
+                infNs = nsCandidate
+
+    if not infNs is None:
+        infs = [infNs + inf for inf in inSkin[1]]
 
     if len(infs) > 0:
         weights = inSkin[2]
@@ -5418,99 +5921,186 @@ def combine(inObjects, inMergeUVSets=1, inConstructionHistory=False,  inName="CO
 
     return mesh
 
-def gator(inSources, inRef, inCopyMatrices=False, inDirectCopy=False, inReversed=False, inWeightMaps=None):
-    startTimer("Gator", inReset=True)
-    inWeightMaps = inWeightMaps or []
+class SurfaceAssociations:
+    closestPoint     = "closestPoint"
+    rayCast          = "rayCast"
+    closestComponent = "closestComponent"
+    uvSpace          = "uvSpace"
 
-    if inReversed:
-        sourcesSkins = []
-        skinnedSources = []
+    @staticmethod
+    def getValues():
+        return [SurfaceAssociations.closestPoint,
+                SurfaceAssociations.rayCast,
+                SurfaceAssociations.closestComponent,
+                SurfaceAssociations.uvSpace,
+                ]
 
-        for source in inSources:
-            sourceSkin = getSkinCluster(source)
-            if sourceSkin == None:
-                pc.warning("No skinCluster found on ref object " + source.name())
-            else:
-                sourcesSkins.append(sourceSkin)
-                skinnedSources.append(source)
+    @staticmethod
+    def getValue(index):
+        return SurfaceAssociations.getValues()[index]
 
-        infs = getDeformers(skinnedSources)
+class InfluenceAssociations:
+    closestJoint     = "closestJoint"
+    closestBone      = "closestBone"
+    label            = "label"
+    name             = "name"
+    oneToOne         = "oneToOne"
 
-        if getSkinCluster(inRef) != None:
-            pc.skinCluster(inRef,edit=True, unbind=True)
+    @staticmethod
+    def getValues():
+        return [InfluenceAssociations.closestJoint,
+                InfluenceAssociations.closestBone,
+                InfluenceAssociations.label,
+                InfluenceAssociations.name,
+                InfluenceAssociations.oneToOne,
+                ]
 
-        skin = pc.skinCluster(inRef,infs, toSelectedBones=True, name=inRef.name() + "_skinCluster")
+    @staticmethod
+    def getValue(index):
+        return InfluenceAssociations.getValues()[index]
 
-        pc.select(skinnedSources)
-        pc.select(inRef, add=True)
-
-        pc.copySkinWeights(surfaceAssociation="closestPoint", influenceAssociation="closestJoint", noMirror=True)
+def gator(inSources, inRef, inCopyMatrices=False, inDirectCopy=False, inReversed=False, inNormalize=True, inSurfaceAssociation=SurfaceAssociations.closestPoint, inPrune=0.0, inRemUnused=False, inNoUndos=False, InfluenceAssociation=[InfluenceAssociations.label, InfluenceAssociations.oneToOne], inWeightMaps=None):
+    if inNoUndos:
+        with NoUndos():
+            gator(inSources, inRef, inCopyMatrices=inCopyMatrices, inDirectCopy=inDirectCopy, inReversed=inReversed, inNormalize=inNormalize, inSurfaceAssociation=inSurfaceAssociation, inPrune=inPrune, inRemUnused=inRemUnused, inNoUndos=False, InfluenceAssociation=InfluenceAssociation, inWeightMaps=inWeightMaps)
     else:
-        refSkin = getSkinCluster(inRef)
-        if refSkin == None:
-            pc.error("No skinCluster found on ref object " + inRef.name())
-        
-        refSkinName = refSkin.name()
+        tc.startTimer("Gator", inReset=True)
+        inWeightMaps = inWeightMaps or []
 
-        storedSkin = None
-        if inDirectCopy:
-            storedSkin = storeSkin(inRef)
+        if isinstance(inSurfaceAssociation, int):
+            inSurfaceAssociation = SurfaceAssociations.getValue(inSurfaceAssociation)
 
-        infs = getDeformers([inRef])
-        for idx, source in enumerate(inSources):
-            oldWeights = None
-            wm = inWeightMaps[idx] if len(inWeightMaps) > idx else None
+        copySkinKwargs =    {
+                            "noMirror":True,
+                            "normalize":inNormalize,
+                            "influenceAssociation":["label", "oneToOne"],
+                            }
 
-            if getSkinCluster(source) != None:
-                if not wm is None:
-                    oldWeights = storeSkin(source)
-                if not (inDirectCopy and not wm is None):
-                    pc.skinCluster(source,edit=True, unbind=True)
+        if inSurfaceAssociation == SurfaceAssociations.uvSpace:
+            copySkinKwargs["surfaceAssociation"] = SurfaceAssociations.closestPoint
+        else:
+            copySkinKwargs["surfaceAssociation"] = inSurfaceAssociation
 
-            if not (inDirectCopy and not wm is None):
-                skin = pc.skinCluster(source,infs, toSelectedBones=True, name=source.name() + "_skinCluster")
 
+        skinClusterKwargs = {
+                            "toSelectedBones":True,
+                            "normalizeWeights":1 if inNormalize else 0,
+                            }
+
+        if inReversed:
+            sourcesSkins = []
+            skinnedSources = []
+
+            for source in inSources:
+                sourceSkin = getSkinCluster(source)
+                if sourceSkin == None:
+                    pc.warning("No skinCluster found on ref object " + source.name())
+                else:
+                    sourcesSkins.append(sourceSkin)
+                    skinnedSources.append(source)
+
+            infs = getDeformers(skinnedSources)
+
+            if getSkinCluster(inRef) != None:
+                pc.skinCluster(inRef,edit=True, unbind=True)
+
+            skin = pc.skinCluster(inRef,infs, name=inRef.name() + "_skinCluster", **skinClusterKwargs)
+
+            pc.select(skinnedSources)
+            pc.select(inRef, add=True)
+
+            pc.copySkinWeights(**copySkinKwargs)
+
+            if inPrune > 0.0:
+                pc.skinPercent(skin, inRef, pruneWeights=inPrune )
+
+            if inRemUnused:
+                removeUnusedInfs(skin)
+        else:
+            refSkin = getSkinCluster(inRef)
+            if refSkin == None:
+                pc.error("No skinCluster found on ref object " + inRef.name())
+            
+            refSkinName = refSkin.name()
+
+            storedSkin = None
             if inDirectCopy:
-                skin = loadSkin(storedSkin, inObject=source, inWeightMap=wm)
-            else:
-                pc.copySkinWeights(ss=refSkin, ds=skin, surfaceAssociation="closestPoint", influenceAssociation=["label", "oneToOne"], noMirror=True)
+                storedSkin = storeSkin(inRef)
 
-                if not oldWeights is None:
-                    #reverse the wm
-                    pCount = getSkinPointCount(oldWeights)
-                    reversedWm = {}
-                    for i in xrange(pCount):
-                        value = wm.get(i, 0.0)
-                        if value < 1.0:
-                            reversedWm[i] = 1.0 - value
+            infs = getDeformers([inRef])
+            for idx, source in enumerate(inSources):
+                oldWeights = None
+                #print("inWeightMaps",len(inWeightMaps),inWeightMaps)
+                #print("idx",idx)
+                wm = inWeightMaps[idx] if len(inWeightMaps) > idx else None
 
-                    skin = loadSkin(oldWeights, inObject=source, inWeightMap=reversedWm)
+                #print("wm",wm)
+                #print("getSkinCluster(source)",getSkinCluster(source))
+                if getSkinCluster(source) != None:
+                    if not wm is None:
+                        oldWeights = storeSkin(source)
+                    if not (inDirectCopy and not wm is None):
+                        pc.skinCluster(source,edit=True, unbind=True)
 
-            skinName = skin.name()
-            if inCopyMatrices:
-                haveChanged = False
-                for inf in infs:
-                    refIndex = -1
-                    targetIndex = -1
+                if not (inDirectCopy and not wm is None):
+                    skin = pc.skinCluster(source,infs, name=source.name() + "_skinCluster", **skinClusterKwargs)
 
-                    cons = cmds.listConnections(inf.name(), type="skinCluster", plugs=True)
-                    for con in cons:
-                        if refSkinName+".matrix[" in con:
-                            refIndex = con[len(refSkinName+".matrix["):-1]
-                        elif skinName+".matrix[" in con:
-                            targetIndex = con[len(skinName+".matrix["):-1]
+                if inDirectCopy:
+                    skin = loadSkin(storedSkin, inObject=source, inWeightMap=wm, inNormalize=inNormalize)
+                else:
+                    if inSurfaceAssociation == SurfaceAssociations.uvSpace:
+                        copySkinKwargs["uvSpace"] = [cmds.polyUVSet(inRef.name(), query=True, currentUVSet=True)[0], cmds.polyUVSet(source.name(), query=True, currentUVSet=True)[0]]
 
-                    if refIndex != -1 and targetIndex != -1:
-                        pc.setAttr(skinName+".bindPreMatrix["+targetIndex+"]",pc.getAttr(refSkinName+".bindPreMatrix["+refIndex+"]"), type="matrix")
-                        haveChanged = True
-                    else:
-                        pc.warning("Cannot resolve indices for " + inf + ", " + skinName)
+                    pc.copySkinWeights(ss=refSkin, ds=skin, **copySkinKwargs)
 
-                if pc.versions.current() > 201600:
-                    #With maya 2016, binding pre-matrices are cached into skinCluster node so we have to consider the node dirty...
-                    pc.dgdirty(skin)
+                    if not oldWeights is None:
+                        #reverse the wm
+                        pCount = getSkinPointCount(oldWeights)
+                        reversedWm = {}
+                        for i in xrange(pCount):
+                            value = wm.get(i, 0.0)
+                            if value < 1.0:
+                                reversedWm[i] = 1.0 - value
 
-    stopTimer("Gator", inLog=True)
+                        skin = loadSkin(oldWeights, inObject=source, inWeightMap=reversedWm, inNormalize=inNormalize)
+
+            skinNodes_skinObjs = []
+            if inPrune > 0.0 or inRemUnused:
+                for source in inSources:
+                    skinNodes_skinObjs.append((getSkinCluster(source), source))
+
+            for skinNode, skinObj in skinNodes_skinObjs:
+                if inPrune > 0.0:
+                    pc.skinPercent(skinNode, skinObj, pruneWeights=inPrune )
+
+                if inRemUnused:
+                    removeUnusedInfs(skinNode)
+
+                skinName = skin.name()
+                if inCopyMatrices:
+                    haveChanged = False
+                    for inf in infs:
+                        refIndex = -1
+                        targetIndex = -1
+
+                        cons = cmds.listConnections(inf.name(), type="skinCluster", plugs=True)
+                        for con in cons:
+                            if refSkinName+".matrix[" in con:
+                                refIndex = con[len(refSkinName+".matrix["):-1]
+                            elif skinName+".matrix[" in con:
+                                targetIndex = con[len(skinName+".matrix["):-1]
+
+                        if refIndex != -1 and targetIndex != -1:
+                            pc.setAttr(skinName+".bindPreMatrix["+targetIndex+"]",pc.getAttr(refSkinName+".bindPreMatrix["+refIndex+"]"), type="matrix")
+                            haveChanged = True
+                        else:
+                            pc.warning("Cannot resolve indices for " + inf + ", " + skinName)
+
+                    if pc.versions.current() > 201600:
+                        #With maya 2016, binding pre-matrices are cached into skinCluster node so we have to consider the node dirty...
+                        pc.dgdirty(skin)
+
+        tc.stopTimer("Gator", inLog=True)
 
 def setRefPose(inDef, inSkins=None, inMatrix=None):
     attrs = pc.listConnections(inDef, type="skinCluster", plugs=True)
@@ -5680,7 +6270,7 @@ def removeUnusedInfs(inSkin, inInfs=None):
         inInfs = [n.name() for n in inInfs]
 
     weightedInfluences = cmds.skinCluster(inSkin, query=True, wi=True)
-        
+
     #Set skinCluster to HasNoEffect so it won't process after each removal (if we can !)
     oldState = None
     stateAttrname = "{0}.nodeState".format(inSkin)
@@ -5918,6 +6508,7 @@ def reorderDeformers(inObj, inTypesPriorities=None):
     else:
         tkLogger.debug("No need to reorder {0} deformers".format(objName))
 
+#Section Parameters (attributes)
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____                                _                   __     _   _        _ _           _          __  
  |  _ \ __ _ _ __ __ _ _ __ ___   ___| |_ ___ _ __ ___   / /__ _| |_| |_ _ __(_) |__  _   _| |_ ___  __\ \ 
@@ -6587,7 +7178,7 @@ def getPerPointData(inMeshT, inIndex=None, inName="PerPointData"):
     prop = getProperty(inMeshT, inName)
     if prop != None:
         data = pc.getAttr(prop.name() + ".data")
-        return data if inIndex == None else data[index]
+        return data if inIndex == None else data[inIndex]
     
     return None
 
@@ -7001,7 +7592,85 @@ def applySwitchSpace(strType, strChild, strIndexAttr, listConstrainers, inLazy=F
             counter += 1
 
 
+def get_attribute_value(attr):
+    """Queries the current value of the targeted attribute."""
+    if cmds.objExists(attr):
+        val = cmds.getAttr(attr)
+        # Format decimals nicely for clean viewing
+        return f"{val:.3f}" if isinstance(val, float) else str(val)
+    return " Not Found !"
 
+def attrHUD(inAttrName, inSection=5, inBlockSize="small", inLabelWidth=180):
+    hudName = inAttrName + "HUD"
+    if cmds.headsUpDisplay(hudName, exists=True):
+        cmds.headsUpDisplay(hudName, remove=True)
+    
+    #Create the new custom HUD element
+    cmds.headsUpDisplay(
+        hudName,
+        section=inSection,                 # Position: Top Right (Valid sections are 0-9)
+        block=cmds.headsUpDisplay(nextFreeBlock=inSection),
+        blockSize=inBlockSize,
+        label=f"{inAttrName}:",   # Text label shown before the value
+        labelWidth=inLabelWidth,
+        command=partial(get_attribute_value, inAttrName),
+        #attributeChange=inAttrName,  # Triggers HUD refresh on change
+        attachToRefresh=True,
+    )
+    return hudName
+
+
+def attrsContactSheet(inAttrsData, folder, fileBaseName="ContactSheet", start=None, end=None, width=1000, height=1000):
+    """
+    inAttrsData = (name, min, max, nsteps)
+
+    Example usage to test two attributes for five values (generating 5^2 = 25 captures) 
+    attrsData = [
+    ("Global_SRT.Eyes_Scale",     1, 1.4, 5),
+    ("Global_SRT.Eyes_PropScale", 0, 0.4, 5),
+    ]
+    attrsContactSheet(attrsData, "C:\\Users\\cyrilg.LIGHTVFX\\Documents\\sandbox\\blasts\\", "BiggerEyes")
+    """
+    if start == None:
+        start = cmds.currentTime(query=True)
+    if end == None:
+        end = start
+
+    #Install HUDs and prepare values lists
+    HUDs = []
+    valuess = []
+    coords = []
+
+    for attrData in inAttrsData:
+        name, min, max, nsteps = attrData
+        
+        HUDs.append(attrHUD(name))
+        
+        step = (max - min) / (nsteps - 1)
+        valuess.append( [min + step * i for i in range(nsteps)] )
+
+        coords.append( list(range(nsteps)) )
+    
+    #Do captures
+    try:
+        product = tc.generate_product(valuess)
+        coordsProduct = tc.generate_product(coords)
+        
+        for i, attrValues in enumerate(product):
+            for j, attrData in enumerate(inAttrsData):
+                print(attrData[0], attrValues[j])
+                cmds.setAttr(attrData[0], attrValues[j])
+            cmds.refresh()
+            fileName = "_".join([str(n) for n in coordsProduct[i]] ) + "_" + fileBaseName + ".jpg"
+            capture(folder + fileName, start=start, end=end, width=width, height=height)
+    except Exception as e:
+        print(e)
+        
+    #Uninstall HUDs
+    for HUD in HUDs:
+        cmds.headsUpDisplay(HUD, remove=True)
+
+#Section Interaction
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ___       _                      _   _             
  |_ _|_ __ | |_ ___ _ __ __ _  ___| |_(_) ___  _ __  
@@ -7141,7 +7810,10 @@ def parseValue(strValue, strType="string", strCurrentValue="", inCounter=0, inMa
     return rslt
 
 def setAttrParse(strAttr, strValue, strType="string", strCurrentValue="", inCounter=1, inMaximum=1):
-    pc.setAttr(strAttr, parseValue(strValue, strType, strCurrentValue, inCounter, inMaximum))
+    try:
+        pc.setAttr(strAttr, parseValue(strValue, strType, strCurrentValue, inCounter, inMaximum))
+    except:
+        pass
 
 def setAttrParseOnSel(strAttr, strValue, strType="double"):
     sel = pc.ls(sl=True)
@@ -7160,6 +7832,7 @@ def setAttrParseOnSel(strAttr, strValue, strType="double"):
         else:
             pc.warning(sel[0].name() + "." + strAttr + " don't exists")
 
+#Section Simple operators
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   ____  _                 _                                   _                 
  / ___|(_)_ __ ___  _ __ | | ___    ___  _ __   ___ _ __ __ _| |_ ___  _ __ ___ 
@@ -7233,7 +7906,7 @@ def reParentHair():
 
 def getSpreadDeform(inCurve, inRefCurve=None):
     spreadDeform = None
-    shapes =  pc.listRelatives(curv, shapes=True)
+    shapes =  pc.listRelatives(inCurve, shapes=True)
 
     spreadDeform = None
 
@@ -7474,6 +8147,7 @@ def evalAsFunction(code, local_vars = None, global_vars = None):
     retval = context['anon'](*(local_vars.values()))
     return retval
 
+#Section Templates
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
   _____                    _       _            
  |_   _|__ _ __ ___  _ __ | | __ _| |_ ___  ___ 
@@ -7748,7 +8422,7 @@ def filterObjects(inObjects, inCriteria, inDefaultName="unfiltered", inCreateSet
     if inCreateSets:
         mayaSets = []
         for name, content in collections.items():
-            pc.select(content)
+            pc.select(sorted(content))
             mayaSets.append(pc.sets(name=name))
         
         if len(mayaSets) > 0:
@@ -7957,101 +8631,42 @@ def getFps():
     
     return fps
 
-def capture(filepath, start=None, end=None, width=100, height=100, displaymode="smoothShaded", showFrameNumbers=True, format="iff", compression="jpg", ornaments=False, play=False, useCamera=None, i_inFilmFit=0, i_inDisplayResolution=0, i_inDisplayFilmGate=0, i_inOverscan=1.0, i_inSafeAction=0, i_inSafeTitle=0, i_inGateMask=0, f_inMaskOpacity=0.8, quality=90):
-    storeSelection()
-    pc.select(cl=True)
-    names = []
-    name = ""
-
+def capture(filepath, start=None, end=None, width=1920, height=1080, showFrameNumbers=False, format="iff", compression="jpg", ornaments=True, play=False, quality=90, forceDisplaySettings=True, displayPreset="PRES"):
     if start == None:
-        start = pc.currentTime(query=True)
+        start = cmds.currentTime(query=True)
     if end == None:
         end = start
-
-    pan = pc.playblast(activeEditor=True)
-    app = pc.modelEditor(pan, query=True, displayAppearance=True)
-    tex = pc.modelEditor(pan, query=True, displayTextures=True)
-    wireOnShaded = pc.modelEditor(pan, query=True, wireframeOnShaded=True)
-    xray = pc.modelEditor(pan, query=True, xray=True)
-    jointXray = pc.modelEditor(pan, query=True, jointXray=True)
-    hud = pc.modelEditor(pan, query=True, hud=True)
+        
+    pbArgs = {
+        "format" : format,
+        "compression" : compression,
+        "quality" : quality,
+        "sequenceTime" : False,
+        "clearCache" : True,
+        "viewer" : play,
+        "showOrnaments" : ornaments,
+        "framePadding" : 4,
+        "forceOverwrite" : True,
+        "percent" : 100,
+        "startTime" : start,
+        "endTime" : end,
+        "width" : width,
+        "height" : height,
+    }
     
-    #Camera settings
-    oldCamera = None
-    if useCamera != None:
-        curCam = pc.modelEditor(pan, query=True, camera=True)
-        if curCam != useCamera:
-            oldCamera = curCam
-            pc.modelEditor(pan, edit=True, camera=useCamera)
-
-    camera = pc.modelEditor(pan, query=True, camera=True)
-    if camera.type() == "transform":
-        camera = camera.getShape()
-
-    filmFit = pc.getAttr(camera + ".filmFit")
-    displayResolution = pc.getAttr(camera + ".displayResolution")
-    displayFilmGate = pc.getAttr(camera + ".displayFilmGate")
-    overscan = pc.getAttr(camera + ".overscan")
-    safeAction = pc.getAttr(camera + ".displaySafeAction")
-    safeTitle = pc.getAttr(camera + ".displaySafeTitle")
-    displayGateMask = pc.getAttr(camera + ".displayGateMask")
-    displayGateMaskOpacity = pc.getAttr(camera + ".displayGateMaskOpacity")
-
-    pc.setAttr(camera + ".filmFit", i_inFilmFit)
-    pc.setAttr(camera + ".displayResolution", i_inDisplayResolution)
-    pc.setAttr(camera + ".displayFilmGate", i_inDisplayFilmGate)
-    pc.setAttr(camera + ".overscan", i_inOverscan)
-    pc.setAttr(camera + ".displaySafeAction", i_inSafeAction)
-    pc.setAttr(camera + ".displaySafeTitle", i_inSafeTitle)
-    pc.setAttr(camera + ".displayGateMask", i_inGateMask)
-    pc.setAttr(camera + ".displayGateMaskOpacity", f_inMaskOpacity)
-
-    #visible types
-    nurbsCurvesShowing = pc.modelEditor(pan, query=True, nurbsCurves=True)
-
-    if displaymode == "wireframe":
-        pc.modelEditor(pan, edit=True, displayAppearance="wireframe", wireframeOnShaded=False, hud=ornaments)
+    if format == "iff" and not (start < end and showFrameNumbers):
+        pbArgs["completeFilename"] = filepath
     else:
-        pc.modelEditor(pan, edit=True, displayAppearance="smoothShaded", wireframeOnShaded=False, hud=ornaments)
-
-    pc.modelEditor(pan, edit=True, nurbsCurves=False, displayTextures= "textured" in displaymode or displaymode == "OpenGL")
-
-    if format == "iff" and showFrameNumbers:
-        name = pc.playblast(format=format, compression=compression, quality=quality, sequenceTime=False, clearCache=True, viewer=play, showOrnaments=ornaments, framePadding=4, forceOverwrite=True, percent=100, filename=filepath, startTime=start, endTime=end, width=width, height=height)
-        for i in range(start, end + 1):
-            oldFileName = name.replace("####", str(i).zfill(4))
-            newFileName = oldFileName.replace(".", "_", 1)
-            if os.path.isfile(newFileName):
-                os.remove(newFileName)
-            os.rename(oldFileName, newFileName)
-            names.append(newFileName)
-    else:
-        if format == "iff":
-            name = pc.playblast(format=format, compression=compression, quality=quality, sequenceTime=False, clearCache=True, viewer=play, showOrnaments=ornaments, framePadding=4, forceOverwrite=True, percent=100, completeFilename=filepath, startTime=start, endTime=end, width=width, height=height)
-        else:
-            name = pc.playblast(format=format, compression=compression, quality=quality, sequenceTime=False, clearCache=True, viewer=play, showOrnaments=ornaments, framePadding=4, forceOverwrite=True, percent=100, filename=filepath, startTime=start, endTime=end, width=width, height=height)
-
-        names.append(name)
-
-    #Reset values
-    pc.modelEditor(pan, edit=True, displayAppearance=app, displayTextures=tex, wireframeOnShaded=wireOnShaded, xray=xray, jointXray=jointXray, nurbsCurves=nurbsCurvesShowing, hud=hud)
-
-    #Camera
-    pc.setAttr(camera + ".filmFit", filmFit)
-    pc.setAttr(camera + ".displayResolution", displayResolution)
-    pc.setAttr(camera + ".displayFilmGate", displayFilmGate)
-    pc.setAttr(camera + ".overscan", overscan)
-    pc.setAttr(camera + ".displaySafeAction", safeAction)
-    pc.setAttr(camera + ".displaySafeTitle", safeTitle)
-    pc.setAttr(camera + ".displayGateMask", displayGateMask)
-    pc.setAttr(camera + ".displayGateMaskOpacity", displayGateMaskOpacity)
-
-    if oldCamera != None:
-        pc.modelEditor(pan, edit=True, camera=oldCamera)
+        pbArgs["filename"] = filepath
     
-    loadSelection()
+    oldVals = {}
+    if forceDisplaySettings:
+        oldVals = tkSetViewportValues.setViewportPreset(displayPreset)
 
-    return names
+    name = cmds.playblast(**pbArgs)
+
+    if len(oldVals) > 0:
+        tkSetViewportValues.setViewportValues(**oldVals)
 
 def checkGeometry(obj):
     problems = []
