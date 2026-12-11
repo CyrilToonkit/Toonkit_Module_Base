@@ -24,13 +24,21 @@ import os
 import six
 basestring = six.string_types
 import fnmatch
+from collections.abc import Iterable
+import time
 
 import maya.cmds as mc
+import maya.mel as mel
 import pymel.core as pc
 from TkApi import maya_api as tkApi
 import tkMayaCore as tkc
+import tkMath
 import tkRig
 import tkOutfits
+import tkNodeling as tkn
+import tkWeightEditorApi as wapi
+
+from Toonkit_Core import tkLogger, tkCore as tc
 
 __author__ = "Cyril GIBAUD - Toonkit"
 
@@ -50,8 +58,22 @@ EDIT_MESH_NAME = "tkBs_{0}_pose_{1}_editMesh"
 
 DELTA_MESH_NAME = "tkBs_{0}_pose_{1}_corrective"
 
-def getBSTargetFromIndex(inBlendShape, inIndex):
+WEIGHT_REG = re.compile("weight\\[([0-9]+)\\]")
+
+TARGETITEM_REG = re.compile(".*\.inputTargetItem\[([0-9]+)\]$")
+
+def getBsNode(inObj):
+    bsOps = mc.ls(mc.listHistory(inObj, gl=True, pdo=True, lf=True, f=False, il=2), type="blendShape")
+    if len(bsOps) > 0:
+        return bsOps[0]
+
+    return None
+
+def getBSTargetFromIndex(inBlendShape, inIndex, inAtValue=1.0):
     aliases = mc.aliasAttr(inBlendShape, query=True)
+
+    if aliases is None:
+        return None
 
     for i in range(int(len(aliases)/2)):
         alias = [aliases[2*i], aliases[2*i+1]]
@@ -61,28 +83,51 @@ def getBSTargetFromIndex(inBlendShape, inIndex):
     return None
 
 def getBSIndexFromTarget(inBlendShape, inTarget):
-    reg = re.compile("weight\\[([0-9]+)\\]")
     aliases = mc.aliasAttr(inBlendShape, query=True)
 
     for i in range(int(len(aliases)/2)):
         alias = [aliases[2*i], aliases[2*i+1]]
         if alias[0] == inTarget:
-            #print alias[1], inTarget
-            matchObj = reg.match(alias[1])
+            matchObj = WEIGHT_REG.match(alias[1])
             if matchObj:
                 return int(matchObj.groups(0)[0])
 
     return None
 
-def getFirstAvailableIndex(inBlendShape):
-    return pc.mel.eval("bsMultiIndexForTarget "+inBlendShape+" "+str(mc.blendShape(inBlendShape, query=True,wc=True)-1)) + 1
+def getBSTargets(inBlendShape, asIndices=False, includeInBetweens=False):
+    arrayAttrs = [target for target in mc.listAttr("{0}.weight".format(inBlendShape), multi=True) if not WEIGHT_REG.match(target)]
 
+    if includeInBetweens:
+        completeArrayAttrs = []
+
+        for arrayAttr in arrayAttrs:
+            completeArrayAttrs.append((arrayAttr, 1.0))
+
+            attrs = mc.listAttr(inBlendShape +".inputTarget[0].inputTargetGroup[{0}].inputTargetItem".format(getBSIndexFromTarget(inBlendShape, arrayAttr)), multi=True)
+            for attr in attrs:
+                matchObj = TARGETITEM_REG.match(attr)
+                if matchObj and matchObj.groups(0)[0] != "6000":#this would be the value at 1.0, already added
+                    completeArrayAttrs.append((arrayAttr, bSItemIndexToTargetValue(int(matchObj.groups(0)[0]))))
+
+        if asIndices:
+            return [(getBSIndexFromTarget(inBlendShape, target), atValue) for target, atValue in completeArrayAttrs]
+
+        return completeArrayAttrs
+
+    if asIndices:
+        return [getBSIndexFromTarget(inBlendShape, target) for target in arrayAttrs]
+
+    return arrayAttrs
+
+def getFirstAvailableIndex(inBlendShape):
+    #return mel.eval("bsMultiIndexForTarget "+inBlendShape+" "+str(mc.blendShape(inBlendShape, query=True,wc=True)-1)) + 1
+    return mc.blendShape(inBlendShape, query=True,wc=True)
 
 def getSource(inBlendShape):
     sourceMeshes = mc.ls(mc.listHistory(inBlendShape, gl=True, lf=True, f=True, il=2), type="mesh")
 
     if len(sourceMeshes) == 0:
-        mc.warning("source Mesh can't be found !")
+        tkLogger.warning("source Mesh can't be found !")
         return None
     return sourceMeshes[0]
 
@@ -90,15 +135,15 @@ def cleanUpBlendShapeWeights(inBlendShape):
     arrayAttrs = mc.listAttr("{0}.weight".format(inBlendShape), multi=True)
    
     for target in arrayAttrs:
-        print (target)
         if re.search("weight\\[.*\\]", target):
             mc.removeMultiInstance(inBlendShape+"."+target)
 
+@tc.deprecated("Old shapes toolkit, use ShapeVectors API instead")
 def editTarget(inBlendShape, inTarget, corrective=None):
     if isinstance(inTarget, basestring):
         inTarget = getBSIndexFromTarget(inBlendShape, inTarget)
         if inTarget == None:
-            mc.warning("Can't get index from target {0}".format(inTarget))
+            tkLogger.warning("Can't get index from target {0}".format(inTarget))
 
     arrayAttrs = mc.listAttr("{0}.weight".format(inBlendShape), multi=True)
 
@@ -110,25 +155,25 @@ def editTarget(inBlendShape, inTarget, corrective=None):
 
     targetMeshes = mc.ls(mc.listConnections("{0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[6000].inputGeomTarget".format(inBlendShape, inTarget), shapes=True), type="mesh")
     if targetMeshes != None and len(targetMeshes) > 0:
-        print ("Target mesh already connected : {0}".format(targetMeshes[0]))
+        tkLogger.warning("Target mesh already connected : {0}".format(targetMeshes[0]))
         return targetMeshes[0]
 
     vectors =  mc.getAttr("{0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[6000].inputPointsTarget".format(inBlendShape, inTarget))
 
     if vectors == None or len(vectors) == 0:
-        mc.warning("Target index is empty !")
+        tkLogger.warning("Target index is empty !")
         return None
 
     components = mc.getAttr("{0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[6000].inputComponentsTarget".format(inBlendShape, inTarget))
 
     if components == None or len(components) == 0:
-        mc.warning("Target components does not match !")
+        tkLogger.warning("Target components does not match !")
         return None
 
     sourceMeshes = mc.ls(mc.listHistory(inBlendShape, gl=True, lf=True, f=True, il=2), type="mesh")
 
     if len(sourceMeshes) == 0:
-        mc.warning("source Mesh can't be found !")
+        tkLogger.warning("source Mesh can't be found !")
         return None
     sourceMesh = sourceMeshes[0]
 
@@ -162,6 +207,7 @@ def editTarget(inBlendShape, inTarget, corrective=None):
     
     return dupe
 
+@tc.deprecated("Old shapes toolkit, use ShapeVectors API instead")
 def editTargets(inBlendShape):
     targets = []
 
@@ -174,6 +220,7 @@ def editTargets(inBlendShape):
 
     return targets
 
+@tc.deprecated("Old shapes toolkit, use ShapeVectors API instead")
 def rebuildAllTargets(inObject, inProgress=True):
     inObject = tkc.getNode(inObject)
 
@@ -207,13 +254,13 @@ def rebuildAllTargets(inObject, inProgress=True):
 
     return targets
 
-def duplicateAndClean(inSourceMesh, inTargetName="$REF_dupe", inMuteDeformers=True, inMaterials=False):
+def duplicateAndClean(inSourceMesh, inTargetName="$REF_dupe", inMuteDeformers=True, inMaterials=False, inParentOnly=False):
     #Make sure every deformer is at 0 before duplication
     envelopes = {}
     if inMuteDeformers:
         envelopes = muteDeformers(inSourceMesh)
     
-    dupe = mc.duplicate(inSourceMesh, rr=True)[0]
+    dupe = mc.duplicate(inSourceMesh, rr=True, parentOnly=inParentOnly)[0]
 
     if '$REF' in inTargetName:
         inTargetName = inTargetName.replace('$REF', inSourceMesh)
@@ -236,7 +283,36 @@ def duplicateAndClean(inSourceMesh, inTargetName="$REF_dupe", inMuteDeformers=Tr
 
     return dupe
 
-def _matchPointPositions(inRef, inTarget, inMap=None, inRefPoints=None, inTargetPoints=None):
+"""
+Create deformation layers based on the final (end of chain) mesh or surface
+"""
+@tkc.argValidator(tkc.argDoctor(0, inTypes=["transform.mesh", "transform.nurbsSurface"], inUseSel=True))
+def makeGeoLayers(inGeo=None, inLayers=2, inSuffix="_layer{0:02d}"):
+    layers = []
+    
+    mc.reorder(inGeo, back=True)
+    #Create layers
+    for i in range(1, inLayers+1):
+        layerName = inGeo + inSuffix.format(i)
+        #TODO check if a layer already exists
+        layers.append(duplicateAndClean(inGeo, layerName))
+    layers.append(inGeo)
+    
+    #Connect layers
+    for source, dest in zip(layers, layers[1:]):
+        #TODO check if a connection already exists
+        bs = mc.blendShape( source, dest, name=source + "_BS")
+        mc.blendShape(bs, edit=True, w=[(0, 1)] )
+
+@tkc.argValidator(tkc.argDoctor(0, inTypes=["transform.mesh", "transform.nurbsSurface"], inLength=0, inUseSel=True))
+def makeGeosLayers(inGeos=None, inLayers=2, inSuffix="_layer{0:02d}"):
+    for geo in inGeos:
+        makeGeoLayers(inGeo=geo, inLayers=inLayers, inSuffix=inSuffix)
+
+def _matchPointPositions(inRef, inTarget, inMap=None, inRefPoints=None, inTargetPoints=None, inWorldSpace=False):
+    inRef = tkc.getNode(inRef)
+    inTarget = tkc.getNode(inTarget)
+    
     refShape = None
 
     VALIDTYPES = ["mesh", "nurbsSurface"]
@@ -255,7 +331,7 @@ def _matchPointPositions(inRef, inTarget, inMap=None, inRefPoints=None, inTarget
                 break
                 
         if refShape is None:
-            pc.warning(inRef.name() + " is not a valid (must be of type {0}) !!".format(VALIDTYPES))
+            tkLogger.warning(inRef.name() + " is not a valid (must be of type {0}) !!".format(VALIDTYPES))
             return False
 
     targetShape = None
@@ -272,10 +348,10 @@ def _matchPointPositions(inRef, inTarget, inMap=None, inRefPoints=None, inTarget
                 break
                 
         if targetShape is None:
-            pc.warning(inTarget.name() + " is not a valid (must be of type {0}) !!".format(VALIDTYPES))
+            tkLogger.warning(inTarget.name() + " is not a valid (must be of type {0}) !!".format(VALIDTYPES))
             return False
-    refPoints = inRefPoints or tkApi.getPointPositions(inRef.name()) if refType == "mesh" else refShape.getCVs()
-    targetPoints = inTargetPoints or tkApi.getPointPositions(inTarget.name()) if targetType == "mesh" else targetShape.getCVs()
+    refPoints = inRefPoints or tkApi.getPointPositions(inRef.name(), worldSpace=inWorldSpace) if refType == "mesh" else refShape.getCVs()
+    targetPoints = inTargetPoints or tkApi.getPointPositions(inTarget.name(), worldSpace=inWorldSpace) if targetType == "mesh" else targetShape.getCVs()
 
     for i in range(len(refPoints)):
         if i >= len(targetPoints):
@@ -292,18 +368,21 @@ def _matchPointPositions(inRef, inTarget, inMap=None, inRefPoints=None, inTarget
 
     if targetType == "mesh":
         tkc.POINT_POSITIONS = targetPoints
-        pc.setPointPositions(inTarget.name())
+        pc.setPointPositions(inTarget.name(), worldSpace=inWorldSpace)
         tkc.POINT_POSITIONS = None
     else:
-        targetShape.setCVs(targetPoints)
+        targetShape.setCVs(targetPoints, space='world' if inWorldSpace else 'preTransform')
         targetShape.updateSurface()
 
     return True
 
-def matchPointPositions(inRef, inTarget, sided=False, rightToLeft=False, treshold=2.0, offset=0.0):
+def matchPointPositions(inRef, inTarget, sided=False, rightToLeft=False, treshold=2.0, offset=0.0, interp=tkMath.INTERPOLATION.COSINE, inWorldSpace=False):
     if not sided:
-        return _matchPointPositions(inRef, inTarget)
-        
+        return _matchPointPositions(inRef, inTarget, inWorldSpace=inWorldSpace)
+
+    inRef = tkc.getNode(inRef)
+    inTarget = tkc.getNode(inTarget)
+
     refShape = None
 
     if inRef.type() == "mesh":
@@ -316,7 +395,7 @@ def matchPointPositions(inRef, inTarget, sided=False, rightToLeft=False, treshol
                 break
                 
         if refShape is None:
-            pc.warning(inRef.name() + " is not a mesh !!")
+            tkLogger.warning(inRef.name() + " is not a mesh !!")
             return False
 
     targetShape = None
@@ -331,7 +410,7 @@ def matchPointPositions(inRef, inTarget, sided=False, rightToLeft=False, treshol
                 break
                 
         if targetShape is None:
-            pc.warning(inTarget.name() + " is not a mesh !!")
+            tkLogger.warning(inTarget.name() + " is not a mesh !!")
             return False
 
     refPoints = refShape.getPoints()
@@ -347,23 +426,41 @@ def matchPointPositions(inRef, inTarget, sided=False, rightToLeft=False, treshol
         if rightToLeft:
             if xValue < -treshold:
                 weightMap.append(1.0)
+
             elif xValue < treshold:#in treshold
-                weightMap.append(1 - ((xValue + treshold) / (2 * treshold)))
+                factor = 1 - ((xValue + treshold) / (2 * treshold))
+
+                if interp != tkMath.INTERPOLATION.LINEAR:
+                    factor = tkMath.interpolate(factor, inInterp=interp)
+
+                weightMap.append(factor)
+
             else:
                 weightMap.append(0.0)
         else:
             if xValue > treshold:
                 weightMap.append(1.0)
             elif xValue > -treshold:#in treshold
-                weightMap.append((xValue + treshold) / (2 * treshold))
+                factor = (xValue + treshold) / (2 * treshold)
+
+                if interp != tkMath.INTERPOLATION.LINEAR:
+                    factor = tkMath.interpolate(factor, inInterp=interp)
+
+                weightMap.append(factor)
+
             else:
                 weightMap.append(0.0)
 
-    _matchPointPositions(refShape, targetShape, weightMap, refPoints, targetPoints)
+    _matchPointPositions(refShape, targetShape, weightMap, refPoints, targetPoints, inWorldSpace=inWorldSpace)
 
 def matchPointPositionsFromInfluences(inRef, inTarget, inInfluences, inSkinGeometry=None):
     if not isinstance(inInfluences, (list, tuple)):
         inInfluences = (inInfluences,)
+
+    inRef = tkc.getNode(inRef)
+    inTarget = tkc.getNode(inTarget)
+    inInfluences = tkc.getNodes(inInfluences)
+    inSkinGeometry = tkc.getNode(inSkinGeometry)
 
     skins = pc.listHistory(inInfluences[0], future=True, type="skinCluster")
 
@@ -382,6 +479,17 @@ def matchPointPositionsFromInfluences(inRef, inTarget, inInfluences, inSkinGeome
                 break
 
         if not skinMatches:
+            inSkinGeometry = inRef
+
+            shape = inSkinGeometry.getShape()
+            skinMatches = False
+            for skin in skins:
+                geos = skin.getGeometry()
+                if shape in geos:
+                    skinMatches = True
+                    break
+ 
+        if not skinMatches:
             inSkinGeometry = skins[0].getGeometry()[0].getParent()
 
     weightMap = []
@@ -399,6 +507,11 @@ def matchPointPositionsFromInfluences(inRef, inTarget, inInfluences, inSkinGeome
     _matchPointPositions(inRef, inTarget, weightMap)
 
 def cutBsFromInfluences(inRef, inTarget, inInfluences, inSkinGeometry=None):
+    inRef = tkc.getNode(inRef)
+    inTarget = tkc.getNode(inTarget)
+    inInfluences = tkc.getNodes(inInfluences)
+    inSkinGeometry = tkc.getNode(inSkinGeometry)
+
     results = []
 
     #Use specific "ref" geometry instead of the given one if it exists
@@ -406,33 +519,42 @@ def cutBsFromInfluences(inRef, inTarget, inInfluences, inSkinGeometry=None):
     if not inSkinGeometry is None and not inSkinGeometry.name().startswith(refShortName):
         
         inSkinGeometry = tkc.getNode(refShortName + "_" + inSkinGeometry.name()) or inSkinGeometry
-        #print("Spec geo: {} {}".format(refShortName + "_" + inSkinGeometry.name(), inSkinGeometry))
+        tkLogger.debug("Cut From Infs | Spec geo: {} {}".format(refShortName + "_" + inSkinGeometry.name(), inSkinGeometry))
+
+    if inSkinGeometry is None:
+        if not tkc.getSkinCluster(inTarget) is None:
+            inSkinGeometry = inTarget
+        elif not tkc.getSkinCluster(inRef) is None:    
+            inSkinGeometry = inRef
 
     for influence in inInfluences:
         infMesh = duplicateAndClean(inTarget.name(), "{0}_{1}".format(inRef.name(), str(influence.stripNamespace())))
         node = pc.PyNode(infMesh)
         results.append(node)
-
-        #print("FromInf : {} {} {} {}".format(inRef, node, influence, inSkinGeometry))
+        tkLogger.debug("Cut From Infs | FromInf : {} {} {} {}".format(inRef, node, influence, inSkinGeometry))
 
         matchPointPositionsFromInfluences(inRef, node, influence, inSkinGeometry=inSkinGeometry)
 
     return results
 
 #cutLeftRight(pc.selected()[0], pc.selected()[1], 2.0)
-def cutLeftRight(inRef, inTarget, treshold=2.0):
+def cutLeftRight(inRef, inTarget, treshold=2.0, interp=tkMath.INTERPOLATION.COSINE):
+    inRef = tkc.getNode(inRef)
+    inTarget = tkc.getNode(inTarget)
+
     if mc.objExists(inTarget.name() + "_Left"):
         mc.delete(inTarget.name() + "_Left")
     leftMesh = duplicateAndClean(inTarget.name(), inTarget.name() + "_Left")
-    matchPointPositions(inRef, pc.PyNode(leftMesh), True, True, treshold=treshold)
+    matchPointPositions(inRef, pc.PyNode(leftMesh), True, True, treshold=treshold, interp=interp)
 
     if mc.objExists(inTarget.name() + "_Right"):
         mc.delete(inTarget.name() + "_Right")
     rightMesh = duplicateAndClean(inTarget.name(), inTarget.name() + "_Right")
-    matchPointPositions(inRef, pc.PyNode(rightMesh), True, False, treshold=treshold)
+    matchPointPositions(inRef, pc.PyNode(rightMesh), True, False, treshold=treshold, interp=interp)
 
     return (leftMesh, rightMesh)
 
+@tc.deprecated("Old shapes toolkit, use ShapeVectors API instead")
 def getCorrectives(inPose=""):
     pattern = POSE_GRP_NAME
     if inPose != "":
@@ -475,19 +597,19 @@ def getDeltasObjects(inPose=""):
                     if not correcName + "_Left" in deltas:
                         deltas.append(correcName + "_Left")
                 else:
-                    mc.warning("{0} does not exist !!".format(correcName + "_Left"))
+                    tkLogger.warning("{0} does not exist !!".format(correcName + "_Left"))
 
                 if mc.objExists(correcName + "_Right"):
                     if not correcName + "_Right" in deltas:
                         deltas.append(correcName + "_Right")
                 else:
-                    mc.warning("{0} does not exist !!".format(correcName + "_Right"))
+                    tkLogger.warning("{0} does not exist !!".format(correcName + "_Right"))
             else:
                 if mc.objExists(correcName):
                     if not correcName in deltas:
                         deltas.append(correcName)
                 else:
-                    mc.warning("{0} does not exist !!".format(correcName))
+                    tkLogger.warning("{0} does not exist !!".format(correcName))
 
     return deltas
 
@@ -507,7 +629,7 @@ def storeConnections(inNode):
                 inAlias = couple[0].node().name() + "." + inAlias
                 doStore=True
             else:
-                pc.warning("Cannot find alias for attribute {0}".format(couple[0].name()))
+                tkLogger.warning("Cannot find alias for attribute {0}".format(couple[0].name()))
 
         if ".weight[" in couple[1].name():
             outAlias = pc.aliasAttr(couple[1], query=True)
@@ -515,7 +637,7 @@ def storeConnections(inNode):
                 outAlias = couple[1].node().name() + "." + outAlias
                 doStore=True
             else:
-                pc.warning("Cannot find alias for attribute {0}".format(couple[1].name()))
+                tkLogger.warning("Cannot find alias for attribute {0}".format(couple[1].name()))
 
         if doStore:
             cons.append((inAlias, outAlias))
@@ -578,7 +700,7 @@ def getOrCreateRefMesh(inMeshName):
 
     rigMesh = getRigMesh(inMeshName)
     if rigMesh == None:
-        mc.warning("Can't get rig mesh for {0}".format(inMeshName))
+        tkLogger.warning("Can't get rig mesh for {0}".format(inMeshName))
         return None
 
     refMesh = duplicateAndClean(rigMesh, refMesh)
@@ -684,7 +806,7 @@ def copyBS(inBlendShape, inTarget, inCreateBlendShape=True, inDeleteTargets=True
                 mc.setAttr(attrName, 0.0)
                 targets.append(dupe)
             else:
-                mc.warning("Cannot find wrap !")
+                tkLogger.warning("Cannot find wrap !")
                 mc.delete(dupe)
 
     bsNode = None
@@ -701,7 +823,7 @@ def copyBS(inBlendShape, inTarget, inCreateBlendShape=True, inDeleteTargets=True
             if inDeleteTargets:
                 mc.delete(targets)
     else:
-        mc.warning("Cannot copy any targets !")
+        tkLogger.warning("Cannot copy any targets !")
 
     #reset all targets
     for key in oldValues.keys():
@@ -724,7 +846,7 @@ def editCorrective(inMeshName, inPose, inCharName, inKeySet):
 
     rigMesh = getRigMesh(inMeshName)
     if rigMesh == None:
-        mc.warning("Can't get rig mesh for {0}".format(inMeshName))
+        tkLogger.warning("Can't get rig mesh for {0}".format(inMeshName))
         return False
 
     grpName = POSE_GRP_NAME.format(inPose)
@@ -764,7 +886,7 @@ def storeDeltas(inMeshName, inPose, inTreshold):
 
     editMeshName = EDIT_MESH_NAME.format(inMeshName, inPose)
     if not mc.objExists(editMeshName):
-        mc.warning("Can't get corrective mesh ({0})".format(editMeshName))
+        tkLogger.warning("Can't get corrective mesh ({0})".format(editMeshName))
         return False
 
     dupe = duplicateAndClean(editMeshName, "{0}_dupe".format(editMeshName))
@@ -812,12 +934,11 @@ def updateBs(inMeshName, suffix="_corrective_TestingBS"):
     errors = resetConnections(bs, connections)
 
     if len(errors) > 0:
-        pc.warning(errors)
+        tkLogger.warning(errors)
 
     tkc.reorderDeformers(rigMesh)
 
 def stopEditCorrective(inMeshName, inPose, inCharName, inKeySet, inTreshold=2.0, inStore=True):
-    print ("stopEditCorrective store ?", inStore)
     #drop ns
     inMeshName = inMeshName.split(":")[-1]
 
@@ -826,7 +947,7 @@ def stopEditCorrective(inMeshName, inPose, inCharName, inKeySet, inTreshold=2.0,
     rigMesh = getRigMesh(inMeshName)
 
     if rigMesh == None:
-        mc.warning("Can't get rig mesh for {0}".format(inMeshName))
+        tkLogger.warning("Can't get rig mesh for {0}".format(inMeshName))
         return False
 
     inMeshName = rigMesh.split(":")[-1]
@@ -859,7 +980,6 @@ def stopEditCorrective(inMeshName, inPose, inCharName, inKeySet, inTreshold=2.0,
     return True
 
 def exportBS(inCharName, projectPath, assetName, modPattern, skippedAttrList=""):
-    print ("tkBlendShapes.exportBS(inCharName='"+inCharName+"', projectPath='"+projectPath+"', assetName='"+assetName+"', modPattern='"+modPattern+"', skippedAttrList='"+skippedAttrList+"')")
     deltas = getDeltasObjects(inPose="")
 
     if len(deltas) == 0:
@@ -945,7 +1065,6 @@ def exportBS(inCharName, projectPath, assetName, modPattern, skippedAttrList="")
         for pose in deltas["poses"].keys():
             for i in range(len(deltas["poses"][pose]["deltas"])):
                 shapeName = deltas["name"] + "_" + pose
-                #print obj, shapeName
                 shapeName = deltas["poses"][pose]["deltas"][i].replace(DELTA_MESH_NAME.format(deltas["name"], pose), shapeName)
                 shapeName = mc.rename(deltas["poses"][pose]["deltas"][i], shapeName)
                 shapesNames.append(shapeName)
@@ -960,14 +1079,12 @@ def exportBS(inCharName, projectPath, assetName, modPattern, skippedAttrList="")
                 #rename target to avoid name clash
                 index = getBSIndexFromTarget(bsNode, shapeName)
                 if index != None:#Reuse target
-                    #print "Shape",shapeName,"already exists, reuse !"
                     shapeDupeName = mc.rename(shapeName, shapeName + "_RENAMED")
                     shape = editTarget(bsNode, shapeName)
                     matchPointPositions(pc.PyNode(shapeDupeName), pc.PyNode(shape))
                     mc.delete(shape.name())
                     mc.rename(shapeDupeName, shapeName)
                 else:#New target
-                    #print "Shape",shapeName,"does not exists, create !"
                     nextFreeIndex = getFirstAvailableIndex(bsNode)
                     mc.blendShape(obj, edit=True, target=[obj, nextFreeIndex, shapeName, 1.0])
 
@@ -983,7 +1100,6 @@ def exportBS(inCharName, projectPath, assetName, modPattern, skippedAttrList="")
         root = pc.PyNode("{0}:{0}_Root".format(rootName))
         for shapeName in shapesNames:
             realAttrName = shapeName.replace(obj.split(":")[-1] + "_", "")
-            #print "realAttrName",realAttrName
             if skippedAttrs == None or not realAttrName in skippedAttrs:
                 realName = tkc.addParameter(inobject=root, name=ns + "_" + realAttrName, inType="double", default=0, min=-1, max = 2, softmin=0, softmax=1, nicename="", expose=True, containerName="RigParameters", readOnly=False, booleanType=0, skipIfExists=True)
                 try:
@@ -1023,11 +1139,11 @@ def updateScene(inTreshold=2.0):
             maxValue=steps )
             
         #Rebuild refMeshes
-        print ("Rebuild refMeshes")
+        tkLogger.debug("Rebuild refMeshes")
         for mesh in meshes:
             refMesh = MESH_REF_NAME.format(mesh)
             rigMesh = getRigMesh(mesh)
-            print (" - Rebuild " + MESH_REF_NAME.format(mesh))
+            tkLogger.debug(" - Rebuild " + MESH_REF_NAME.format(mesh))
             pc.progressBar(gMainProgressBar, edit=True, step=1)
             
             if mc.objExists(refMesh):
@@ -1037,17 +1153,17 @@ def updateScene(inTreshold=2.0):
                 getOrCreateRefMesh(mesh)
 
         #Rebuild correctives
-        print ("Rebuild correctives")
+        tkLogger.debug("Rebuild correctives")
         for mesh in meshes:
             refMeshName = MESH_REF_NAME.format(mesh)
             for poseName, meshList in correctives.items():
                 if mesh in meshList:
                     editMeshName = EDIT_MESH_NAME.format(mesh, poseName)
-                    print (" - Rebuild " + editMeshName)
+                    tkLogger.debug(" - Rebuild " + editMeshName)
                     plugMeshes(refMeshName, editMeshName)
                     
                     correcName = DELTA_MESH_NAME.format(mesh, poseName)
-                    print ("    - Extract " + correcName)
+                    tkLogger.debug("    - Extract " + correcName)
                     pc.progressBar(gMainProgressBar, edit=True, step=2)
                     
                     storeDeltas(mesh, poseName, inTreshold)
@@ -1187,7 +1303,7 @@ BS = [
 ]
 '''
 
-def addBS(inObjects=None, inBetweenName=None, inBetweenValue=0.5, inComboShapes=None, inComboValus=None):
+def addBS(inObjects=None, inBetweenName=None, inBetweenValue=0.5, inComboShapes=None, inComboValues=None):
     tkc.storeSelection()
     if inObjects is None:
         inObjects = pc.selected()
@@ -1269,14 +1385,14 @@ def addBS(inObjects=None, inBetweenName=None, inBetweenValue=0.5, inComboShapes=
                 if index != None:
                     pc.blendShape(bsNode, edit=True, ib=True, t=(inTarget.name(), index, blenshape, inBetweenValue))
                 else:
-                    pc.warning("Cant find index of target '{0}' on {1}".format(inBetweenName, bsName))
+                    tkLogger.warning("Cant find index of target '{0}' on {1}".format(inBetweenName, bsName))
             
             elif not inComboShapes is None:
                 # ApplyPose
-                pc.setAttr(SHAPES_PARAM_FORMAT.format(rigParamsName, ns, inComboShapes[0]), inComboValus[0])
-                pc.setAttr(SHAPES_PARAM_FORMAT.format(rigParamsName, ns, inComboShapes[1]), inComboValus[1])
+                pc.setAttr(SHAPES_PARAM_FORMAT.format(rigParamsName, ns, inComboShapes[0]), inComboValues[0])
+                pc.setAttr(SHAPES_PARAM_FORMAT.format(rigParamsName, ns, inComboShapes[1]), inComboValues[1])
                 # Extract Deltas
-                print("extractDelta {} {}".format(inTarget, blenshape))
+                tkLogger.debug("extractDelta {} {}".format(inTarget, blenshape))
                 deltaMesh = tkc.getNode(pc.extractDeltas(s=inTarget.name(), c=blenshape.name()))
                 deltaMesh = deltaMesh.rename(inComboShapes[0]+"_"+inComboShapes[1]+"_Combo")
                 # ResetPose
@@ -1290,13 +1406,13 @@ def addBS(inObjects=None, inBetweenName=None, inBetweenValue=0.5, inComboShapes=
                 # Normalize pose 1 activator if reference value is not 1
                 poseAttr1 = SHAPES_PARAM_FORMAT.format(rigParamsName, ns, inComboShapes[0])
                 poseAttr1Norm = poseAttr1
-                if inComboValus[0] != 1:
-                    poseAttr1Norm = tkn.mul(poseAttr1, 1.0 / float(inComboValus[0]))
+                if inComboValues[0] != 1:
+                    poseAttr1Norm = tkn.mul(poseAttr1, 1.0 / float(inComboValues[0]))
 
                 poseAttr2 = SHAPES_PARAM_FORMAT.format(rigParamsName, ns, inComboShapes[1])
                 poseAttr2Norm = poseAttr2
-                if inComboValus[1] != 1:
-                    poseAttr2Norm = tkn.mul(poseAttr2, 1.0/ float(inComboValus[1]))
+                if inComboValues[1] != 1:
+                    poseAttr2Norm = tkn.mul(poseAttr2, 1.0/ float(inComboValues[1]))
                 
                 # Create Combinatory weight based on the maximum value of both activators
                 combi =  tkn.mul(tkn.clamp(poseAttr1Norm, inMin=0.0, inMax=poseAttr2Norm), -1)
@@ -1306,9 +1422,9 @@ def addBS(inObjects=None, inBetweenName=None, inBetweenValue=0.5, inComboShapes=
                 #Find existing shape index
                 index = getBSIndexFromTarget(bsName, blenshape)
                 if not index is None:
-                    shape = cmds.listRelatives(blenshape.name(), shapes=True, ni=True, path=True)[0]
-                    cmds.connectAttr(shape + ".worldMesh[0]", bsName + ".inputTarget[0].inputTargetGroup["+str(index)+"].inputTargetItem[6000].inputGeomTarget", force=True)
-                    cmds.disconnectAttr(shape + ".worldMesh[0]", bsName + ".inputTarget[0].inputTargetGroup["+str(index)+"].inputTargetItem[6000].inputGeomTarget")
+                    shape = mc.listRelatives(blenshape.name(), shapes=True, ni=True, path=True)[0]
+                    mc.connectAttr(shape + ".worldMesh[0]", bsName + ".inputTarget[0].inputTargetGroup["+str(index)+"].inputTargetItem[6000].inputGeomTarget", force=True)
+                    mc.disconnectAttr(shape + ".worldMesh[0]", bsName + ".inputTarget[0].inputTargetGroup["+str(index)+"].inputTargetItem[6000].inputGeomTarget")
                 else:
                     #First available index
                     indices = bsNode.weightIndexList()
@@ -1342,10 +1458,17 @@ def bsOperations(inPreset, inTarget, inSource=None, inDryRun=False, inSkipCuts=F
     targetNode = tkc.getNode(target)
 
     func = inPreset.get("function")
+    if not func is None and isinstance(func[0], basestring):
+        func = (eval(func[0]), *func[1:])
 
+    intermediates = []
     results = []
 
+    args = []
+
     if not inSkipCuts and not func is None:
+        intermediates = [sourceNode]
+
         args = list(func[1:])
 
         for i in range(len(args)):
@@ -1362,7 +1485,7 @@ def bsOperations(inPreset, inTarget, inSource=None, inDryRun=False, inSkipCuts=F
         outsNumber = len(inPreset["outputs"])
         
         if inDryRun:
-            print("DRYRUN | {0}({1}) would have been called and returned {2} results".format(func[0].__name__, ",".join([str(args) for arg in args]), outsNumber))
+            tkLogger.info("DRYRUN | {0}({1}) would have been called and returned {2} results".format(func[0].__name__, ",".join([str(args) for arg in args]), outsNumber))
             outs = [targetNode] * outsNumber
         else:
             outs = func[0](*args)
@@ -1371,19 +1494,27 @@ def bsOperations(inPreset, inTarget, inSource=None, inDryRun=False, inSkipCuts=F
             out = outs[i]
             outPreset = inPreset["outputs"][i]
 
-            results.extend(tkc.getNodes(bsOperations(outPreset, inTarget, inSource=out, inDryRun=inDryRun)))
+            thisResults, thisIntermediates = bsOperations(outPreset, inTarget, inSource=out, inDryRun=inDryRun)
+            results.extend(thisResults)
+
+            if len(thisIntermediates) > 0:
+                intermediates.extend(thisIntermediates)
     else:
-        return [tkc.getNode(source)]
+        results = [sourceNode]
 
-    return results
+    tkLogger.debug("bsOperations {0}\n results = {1}".format((func[0].__name__ + "(" + ",".join([str(arg) for arg in args]) + ")" ) if not func is None else "No function", [n.name() for n in results]) ) 
 
-INBETWEEN_PATTERN = r".*__((?:\d_\d+)|\d)"
-COMBO_PATTERN = r"(.*)__((?:\d_\d+)|\d)__(.*)__((?:\d_\d+)|\d)"
-def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, inSkipCuts=False):
+    return results, intermediates
+
+INBETWEEN_PATTERN = r".*__((?:\d_\d+)|\d)"                      #Ex. head_GEO__upperEyelid_Dn__0_5
+COMBO_PATTERN = r"(.*)__((?:\d_\d+)|\d)__(.*)__((?:\d_\d+)|\d)" #Ex. head_GEO__upperEyelid_Dn__1_0__brow_Dn__1_0 (to check)
+def integrateBS(inPreset=[], inTargetsDict={}, inDryRun=False, inSkipCuts=False, inClean=False):
     inTargetsDict = inTargetsDict or {}
 
     finalTargets = {}
-    
+
+    finalMeshes = []
+
     gMainProgressBar = pc.mel.eval('$tmp = $gMainProgressBar')
 
     pc.progressBar( gMainProgressBar,
@@ -1393,18 +1524,25 @@ def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, 
     status="Integrate BS...",
     maxValue=len(inPreset) + 1)
 
+    tkLogger.debug("### Building the final shapes ###")
+
     for bsPreset in inPreset:
         source = bsPreset["source"]
 
+        tkLogger.debug("## Preset " + source)
         foundAShape = False
 
         targetCandidates = pc.ls(["*:*__{0}".format(source), "*__{0}".format(source)], transforms=True)
 
         for targetCandidate in targetCandidates:
+            tkLogger.debug("# Working on " + targetCandidate.name())
+
             if targetCandidate.getShape() is None:
+                tkLogger.warning(targetCandidate.name() + " have no shape, skipping")
                 continue
 
             if not targetCandidate.getShape().type() in ["mesh", "nurbsSurface"]:
+                tkLogger.warning(targetCandidate.name() + " shape should be mesh or nurbsSurface, skipping")
                 continue
 
             targetName = targetCandidate.name()[:-(len(source) + 2)]
@@ -1420,13 +1558,15 @@ def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, 
 
                 bsThisPreset = bsPreset.copy()
                 bsThisPreset["source"] = targetCandidate.name()
-                meshes = bsOperations(bsThisPreset, target, inDryRun=inDryRun, inSkipCuts=inSkipCuts)
+                meshes, intermediates = bsOperations(bsThisPreset, target, inDryRun=inDryRun, inSkipCuts=inSkipCuts)
 
                 if len(meshes) > 0:
                     finalTargets[target].extend(meshes)
 
+                if len(intermediates) > 0:
+                    finalMeshes.extend(intermediates)
             else:
-                pc.warning("Can't find target mesh '{0}'".format(targetName))
+                tkLogger.warning("Can't find target mesh '{0}'".format(targetName))
 
             #Autodetect inbetweens and combos
             siblings = pc.ls(targetCandidate.name()+"__*", transforms=True)
@@ -1437,21 +1577,26 @@ def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, 
                     subPreset = bsPreset.copy()
                     subPreset["source"] = sibling.name()
 
-                    meshes = bsOperations(subPreset, target, inDryRun=inDryRun, inSkipCuts=inSkipCuts)
+                    meshes, intermediates = bsOperations(subPreset, target, inDryRun=inDryRun, inSkipCuts=inSkipCuts)
 
                     if len(meshes) > 0:
                         finalTargets[target].extend(meshes)
 
+                    if len(intermediates) > 0:
+                        finalMeshes.extend(intermediates)
+
         if not foundAShape:
-            pc.warning("No targets found for shape '{0}'".format(source))
+            tkLogger.warning("No targets found for shape '{0}'".format(source))
 
         pc.progressBar(gMainProgressBar, edit=True, step=1)
 
+    tkLogger.debug("### Integrating shapes ###")
     for targetName, blendShapes in finalTargets.items():
         target = pc.PyNode(targetName)
+        tkLogger.debug("## Target " + target.name())
 
         if inDryRun:
-            print("DRYRUN | target:{0}, shapes:{1}".format(targetName, blendShapes))
+            tkLogger.info("DRYRUN | target:{0}, shapes:{1}".format(targetName, blendShapes))
             continue
 
         renamings = {}
@@ -1462,6 +1607,7 @@ def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, 
         realBlendShapes = []
 
         for blendShape in blendShapes:
+            tkLogger.debug("# Working on " + blendShape.name())
             renamings[blendShape.name()] = blendShape
 
             for origName, newName in inTargetsDict.items():
@@ -1476,28 +1622,20 @@ def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, 
             
             #Manage inBetweens
             if inCombosMatch:
-                #print("inCombosMatch")
-                if inVerbose:
-                    print(" name " + blendShape.name())
+                tkLogger.debug(" Combo match : name " + blendShape.name())
                 activator1 = inCombosMatch.groups()[0] + blendShape.name()[inCombosMatch.end(4):]
                 activator2 = inCombosMatch.groups()[2] + blendShape.name()[inCombosMatch.end(4):]
                 value1 = eval(inCombosMatch.groups()[1].replace("_", "."))
                 value2 = eval(inCombosMatch.groups()[3].replace("_", "."))
-                if inVerbose:
-                    print(" Combo from Shape " + activator1 + " " + activator2)
-                    print(" values " + str(value1) + " " + str(value2))
+                tkLogger.debug("  Combo from Shape " + activator1 + " " + activator2)
+                tkLogger.debug("  Combo values " + str(value1) + " " + str(value2))
                 inCombos.append((blendShape, activator1, activator2, value1, value2))
             elif inBetweenMatch:
-                print("inBetweenMatch")
-                if inVerbose:
-                    print(" name" + blendShape.name())
+                tkLogger.debug(" inBetween match : name " + blendShape.name())
                 refBsName = blendShape.name()[:inBetweenMatch.start(1)-2] + blendShape.name()[inBetweenMatch.end(1):]
-                if inVerbose:
-                    print(" refBs " + refBsName)
+                tkLogger.debug("  inBetween refBs " + refBsName)
                 value = eval(inBetweenMatch.groups()[0].replace("_", "."))
-                if inVerbose:
-                    print(" value " + str(value))
-                    print("")
+                tkLogger.debug("  inBetween value " + str(value))
                 inBetweens.append((blendShape, refBsName, value))
             else:
                 realBlendShapes.append(blendShape)
@@ -1510,14 +1648,20 @@ def integrateBS(inPreset=[], inTargetsDict={}, inVerbose=False, inDryRun=False, 
 
         #Integrate combos
         for inBlendShape, comboShape1, comboShape2, value1, value2 in inCombos:
-            addBS([inBlendShape, target], inComboShapes=(comboShape1, comboShape2), inComboValus=(value1, value2))
+            addBS([inBlendShape, target], inComboShapes=(comboShape1, comboShape2), inComboValues=(value1, value2))
 
         #Restore original names
         for origName, mesh in renamings.items():
             mesh.rename(origName)
+            finalMeshes.append(mesh)
 
     pc.progressBar(gMainProgressBar, edit=True, step=1)
     pc.progressBar(gMainProgressBar, edit=True, endProgress=True)
+
+    if inClean:
+        pc.delete(finalMeshes)
+    else:
+        pc.select(finalMeshes)
 
 def buildBSScene(inPreset=[], inSourceObjs=None, inOffset=[20.0, 0.0, 0.0]):
     """TODO : cuts ?"""
@@ -1541,7 +1685,7 @@ def buildBSScene(inPreset=[], inSourceObjs=None, inOffset=[20.0, 0.0, 0.0]):
         for sourceObj in inSourceObjs:
             targetName = sourceObj + "__" + source
             if not pc.objExists(targetName):
-                dupe = tkbs.duplicateAndClean(sourceObj, inTargetName=targetName)
+                dupe = duplicateAndClean(sourceObj, inTargetName=targetName)
                 pc.move(*step, dupe, r=True)
 
             pc.progressBar(gMainProgressBar, edit=True, step=1)
@@ -1551,6 +1695,29 @@ def buildBSScene(inPreset=[], inSourceObjs=None, inOffset=[20.0, 0.0, 0.0]):
 
 
     pc.progressBar(gMainProgressBar, edit=True, endProgress=True)
+
+def checkBSScene(inPreset=[]):
+    presetShapes = []
+    shapes = {}
+    for bsPreset in inPreset:
+        source = bsPreset["source"]
+        presetShapes.append(source)
+
+        shapedTargets = mc.ls("::*__" + source)
+        for shapedTarget in shapedTargets:
+            objName = shapedTarget.split("__")[0]
+
+            if not objName in shapes:
+                shapes[objName] = []
+
+            shapes[objName].append(source)
+
+    presetShapes = set(presetShapes)
+
+    for obj, shapes in shapes.items():
+        if len(shapes) < len(inPreset):
+            missing = presetShapes - set(shapes)
+            print("{0} is missing {1} targets ({2})".format(obj, len(missing), ",".join(missing)))
 
 #integrateBS call
 '''
@@ -1582,3 +1749,632 @@ if result == 'OK':
     else:
         pc.warning("Can't read value '{0}' as valid float multiplier !. Aborting...")
 '''
+
+
+def targetValueToBSItemIndex(inAtValue=1.0):
+    assert -5.000 <= inAtValue <= 10.00, "Maya can only handle target values from -5.0 to 10.0 !"
+    return int((inAtValue+5.0)*1000)
+
+def bSItemIndexToTargetValue(inBsItem=6000):
+    assert 0 <= inBsItem <= 15000, "Maya can only handle item indices from 0 to 15000 !"
+    return (inBsItem-5000)/1000.0
+
+VERTINDICES_REG = re.compile(r".*\[(.+)\]")
+def getFlatIndices(inIndices):
+    flatIndices = []
+    for strIndex in inIndices:
+        strIndex = VERTINDICES_REG.match(strIndex).groups(0)[0]
+        if ":" in strIndex:
+            start, end = strIndex.split(":")
+            flatIndices.extend(list(range(int(start), int(end)+1)))
+        else:
+            flatIndices.append(int(strIndex))
+
+    return flatIndices
+
+def getCombinedIndices(inIndices, inFormat="vtx[{0}]", inSort=True):
+    if inSort:
+        inIndices = sorted(inIndices)
+    
+    combinedIndices = []
+    start = end = -1
+
+    for index in inIndices:
+        if start < 0:
+            start = end = index
+        else:
+            if index == end + 1:
+                end = index
+            else:
+                if start == end:
+                    combinedIndices.append(inFormat.format(start))
+                else:
+                    combinedIndices.append(inFormat.format(str(start) + ":" + str(end)))
+                start = end = index
+
+    if end > 0:
+        if start == end:
+            combinedIndices.append(inFormat.format(start))
+        else:
+            combinedIndices.append(inFormat.format(str(start) + ":" + str(end)))
+   
+    return combinedIndices
+
+def getIndexedVectorsValues(inIndexedVectors):
+    return [inIndexedVectors[i] for i in sorted(inIndexedVectors.keys())]
+
+def simplifyIndexedVectors(inIndexedVectors):
+    return {key:value for key, value in inIndexedVectors.items() if key == 0 or value[0] > tkMath.EPSILON or value[1] > tkMath.EPSILON or value[2] > tkMath.EPSILON}
+
+def vecInterp(inVec1, inVec2, inBlend=0.0):
+    return (
+        inVec1[0] * (1.0 - inBlend) + inVec2[0] * inBlend,
+        inVec1[1] * (1.0 - inBlend) + inVec2[1] * inBlend,
+        inVec1[2] * (1.0 - inBlend) + inVec2[2] * inBlend,
+        inVec1[3] * (1.0 - inBlend) + inVec2[3] * inBlend
+        )
+
+def getShapeVectors(inTarget, inObj=None, inBlendShape=None, inAtValue=1.0):
+    if inBlendShape is None:
+        
+        if inObj is None:
+            sel = mc.ls(sl=True)
+            
+            assert len(sel) > 0,"No object or blendShape given, lease select at least an object or a component !"
+            
+            if "." in sel[0]:
+                inObj, selComp = sel[0].split(".")
+            else:
+                inObj = sel[0]
+
+        inBlendShape = getBsNode(inObj)
+
+    assert not inBlendShape is None, "Can't get blendShape from object " + inObj
+
+    if isinstance(inTarget, basestring):
+        inTarget = getBSIndexFromTarget(inBlendShape, inTarget)
+        if inTarget == None:
+            mc.error("Can't get index from target {0} on {1}".format(inTarget, inBlendShape))
+
+    vectors =  mc.getAttr("{0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[{2}].inputPointsTarget".format(inBlendShape, inTarget, targetValueToBSItemIndex(inAtValue)))
+    indices = mc.getAttr("{0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[{2}].inputComponentsTarget".format(inBlendShape, inTarget, targetValueToBSItemIndex(inAtValue)))
+
+    if vectors == None or len(vectors) == 0:
+        tkLogger.warning("Target index {0} is empty or partial !".format(inTarget))
+        return None
+
+    flatIndices = getFlatIndices(indices)
+
+    indexedVectors = {idx:vectors[i] for i, idx in enumerate(flatIndices)}
+
+    return indexedVectors
+
+
+class VECTORS_SUMMARY:
+    AVERAGE = 0
+    FIRST = 1
+
+def getShapeVector(inTarget, inObj=None, inBlendShape=None, inComponents=None, inAtValue=1.0, inSummary=VECTORS_SUMMARY.AVERAGE):
+    if inObj is None or inComponents is None:
+
+        richSel = tkc.getSoftSelections()
+        assert len(richSel) > 0, "Please select some points to get the vectors from !" 
+
+        inObj, selComps = richSel[0]
+
+        if not selComps is None and inComponents is None:
+            inComponents = list(selComps.keys())
+
+    inBlendShape = getBsNode(inObj)
+
+    assert not inBlendShape is None, "Can't get blendShape from object " + inObj
+
+    assert not inComponents is None, "No components given !"
+
+    if isinstance(inTarget, basestring):
+        inTarget = getBSIndexFromTarget(inBlendShape, inTarget)
+        if inTarget == None:
+            mc.error("Can't get index from target {0} on {1}".format(inTarget, inBlendShape))
+
+    indexedVectors = getShapeVectors(inTarget, inObj=inObj, inBlendShape=inBlendShape, inAtValue=inAtValue)
+
+    resultVec = None
+
+    if inSummary == VECTORS_SUMMARY.AVERAGE:
+        sumX = sumY = sumZ = 0.0
+        for comp in inComponents:
+            curVec = indexedVectors.get(comp, [0.0, 0.0, 0.0])
+            sumX += curVec[0]
+            sumY += curVec[1]
+            sumZ += curVec[2]
+            
+        resultVec = (sumX/len(inComponents), sumY/len(inComponents), sumZ/len(inComponents), 1.0)
+    else:
+        resultVec = indexedVectors.get(inComponents[0], (0.0, 0.0, 0.0, 1.0))
+
+    return resultVec
+
+def setShapeVectors(inTarget, inObj=None, inBlendShape=None, inComponents=None, inMap=None, inOpacity=1.0, inOldVectors=None, inAtValue=1.0, inVectors=(0.0, 0.0, 0.0, 1.0)):
+    if inObj is None:
+        richSel = tkc.getSoftSelections()
+
+        assert len(richSel) > 0, "Please select some points to set the shape vectors to, or a mesh to affect all its components !"
+
+        inObj, selComps = richSel[0]
+
+        if not selComps is None and inComponents is None:
+            inComponents = list(selComps.keys())
+
+            if inMap is None:
+                inMap = list(selComps.values())
+
+    if inComponents is None:
+        inComponents = range(mc.polyEvaluate(inObj, vertex=True))
+    
+    if inMap is None:
+        inMap = [inOpacity for i in inComponents]
+    elif inOpacity < 1.0:
+        inMap = [mapValue * inOpacity for mapValue in inMap]
+
+    if inBlendShape is None:
+        inBlendShape = getBsNode(inObj)
+
+    assert not inBlendShape is None, "Can't get blendShape from object " + inObj
+
+    if isinstance(inTarget, basestring):
+        inTarget = getBSIndexFromTarget(inBlendShape, inTarget)
+        if inTarget == None:
+            mc.error("Can't get index from target {0} on {1}".format(inTarget, inBlendShape))
+
+    #Set shape vectors can be given a simple vector, if it's the case, index it
+    if 3 <= len(inVectors) <= 4 and not isinstance(inVectors[0], Iterable):
+        inVectors = {i:inVectors[:] for i in inComponents}
+
+    inOldVectors = inOldVectors or getShapeVectors(inTarget, inObj=inObj, inBlendShape=inBlendShape, inAtValue=inAtValue) or {}
+    newVectors = inOldVectors.copy()
+
+    for i, vertIndex in enumerate(inComponents):
+        if vertIndex in inVectors:
+            if inMap[i] < 1.0:
+                newVectors[vertIndex] = vecInterp(inOldVectors.get(vertIndex, (0.0, 0.0, 0.0, 1.0)), inVectors[vertIndex], inMap[i])
+            else:
+                newVectors[vertIndex] = inVectors[vertIndex]
+
+    vectors = getIndexedVectorsValues(newVectors)
+    melCmd = "setAttr {0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[{2}].inputPointsTarget -type pointArray {3} {4}".format(inBlendShape, inTarget, targetValueToBSItemIndex(inAtValue), len(vectors), " ".join([" ".join([str(v) for v in vec]) for vec in vectors]))
+    mel.eval(melCmd)
+
+    indices = getCombinedIndices(list(newVectors.keys()))
+    melCmd = "setAttr {0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[{2}].inputComponentsTarget -type componentList {3} {4}".format(inBlendShape, inTarget, targetValueToBSItemIndex(inAtValue), len(indices), " ".join(indices))
+    mel.eval(melCmd)
+
+VECTOR_CLIPBOARD = None
+def copyShapeVector(inTarget, inObj=None, inBlendShape=None, inComponents=None, inAtValue=1.0, **kwargs):
+    global VECTOR_CLIPBOARD
+    VECTOR_CLIPBOARD = getShapeVector(inTarget, inObj=inObj, inBlendShape=inBlendShape, inComponents=inComponents, inAtValue=inAtValue)
+
+def pasteShapeVectors(inTarget, inObj=None, inBlendShape=None, inComponents=None, inMap=None, inOpacity=1.0, inOldVectors=None, inAtValue=1.0, **kwargs):
+    assert not VECTOR_CLIPBOARD is None, "Clipboard empty, please copy vectors first !"
+    setShapeVectors(inTarget, inObj=inObj, inBlendShape=inBlendShape, inComponents=inComponents, inMap=inMap, inOpacity=inOpacity, inOldVectors=inOldVectors, inAtValue=inAtValue, inVectors=VECTOR_CLIPBOARD, **kwargs)
+
+def scaleVectors(inTarget, inObj=None, inBlendShape=None, inComponents=None, inMap=None, inOpacity=1.0, inOldVectors=None, inAtValue=1.0, inScale=1.0, **kwargs):
+    if not isinstance(inScale, Iterable):
+        inScale = (inScale, inScale, inScale)
+
+    inOldVectors = inOldVectors or getShapeVectors(inTarget, inObj=inObj, inBlendShape=inBlendShape, inAtValue=inAtValue)
+    #Do scale
+    scaledVectors = {index:tuple( (v * inScale[i] if i < 3 else v for i, v in enumerate(vector)) ) for index, vector in inOldVectors.items()}
+    setShapeVectors(inTarget, inObj=inObj, inBlendShape=inBlendShape, inComponents=inComponents, inMap=inMap, inOpacity=inOpacity, inOldVectors=inOldVectors, inAtValue=inAtValue, inVectors=scaledVectors)
+
+def rebuildShape(inTarget, inObj=None, inBlendShape=None, inComponents=None, inAtValue=1.0, **kwargs):
+    if inBlendShape is None:
+        
+        if inObj is None:
+            sel = mc.ls(sl=True)
+            
+            assert len(sel) > 0,"No object or blendShape given, lease select at least an object or a component !"
+            
+            if "." in sel[0]:
+                inObj, selComp = sel[0].split(".")
+            else:
+                inObj = sel[0]
+
+        inBlendShape = getBsNode(inObj)
+
+    assert not inBlendShape is None, "Can't get blendShape from object " + inObj
+
+    if isinstance(inTarget, basestring):
+        inTarget = getBSIndexFromTarget(inBlendShape, inTarget)
+        if inTarget == None:
+            mc.error("Can't get index from target {0} on {1}".format(inTarget, inBlendShape))
+
+    targets = mc.listConnections("{0}.inputTarget[0].inputTargetGroup[{1}].inputTargetItem[{2}].inputGeomTarget".format(inBlendShape, inTarget, targetValueToBSItemIndex(inAtValue)))
+
+    newKwargs = {}
+    if targets is None or len(targets) == 0:
+        #Try to rebuild
+        if inAtValue < 1.0:
+            newKwargs["inbetweenWeight"]=inAtValue
+
+        targets = mc.sculptTarget(inBlendShape, edit=True, regenerate=True, target=inTarget, **newKwargs)
+
+    if targets is None:
+        tkLogger.warning("Can't rebuild '{0}.{1}'".format(inBlendShape, getBSTargetFromIndex(inBlendShape, inTarget) + str(kwargs.get("inbetweenWeight", ""))))
+        return
+    
+    target = targets[0]
+
+    shapes = mc.listRelatives(target, shapes=True)
+    for shape in shapes:
+        mc.rename(shape, target + "Shape")
+
+    targetRenamed = target
+
+    if len(newKwargs) > 0:
+        targetRenamed = getBSTargetFromIndex(inBlendShape, inTarget) + "__" + str(inAtValue).replace(".","_")
+    
+    if not "__" in targetRenamed:
+        transformName = inObj
+        if mc.nodeType(transformName) != "transform":
+            transformName =  mc.listRelatives(inObj, parent=True)[0]
+
+        targetRenamed = transformName.split(":")[-1] + "__" + target
+
+    if target != targetRenamed:
+        target = mc.rename(target, targetRenamed)
+
+    return [target]
+
+NEGOFFSET = 0.0
+VECTORJOINTS = ["shapeX", "shapeY", "shapeZ"]
+def skinFromShapeVectors(inObject, inDestObject=None, inVectors=None, inShapeTarget=None, inBlendShape=None, inAtValue=1.0, inJoints=VECTORJOINTS):
+    global NEGOFFSET
+    NEGOFFSET = 0.0
+
+    procName = "SkinFromShape ({},{})".format(getBSTargetFromIndex(inBlendShape, inShapeTarget), inAtValue)
+
+    assert not (inVectors is None and inShapeTarget is None), "Please provide a Shape target or Vectors !"
+
+    inVectors = inVectors or getShapeVectors(inShapeTarget, inObj=inObject, inBlendShape=inBlendShape, inAtValue=inAtValue)
+
+    for vecValues in inVectors.values():
+        for vecValue in vecValues:
+            inverseVecValue = vecValue * -1.0
+            if inverseVecValue > NEGOFFSET:
+                NEGOFFSET = inverseVecValue
+
+    nVerts = mc.polyEvaluate(inObject, vertex=True)
+    
+    #Build skin values from vectors
+    values = []
+    for jointIndex in range(len(inJoints)):
+        for vertIndex in range(nVerts):
+            values.append((inVectors.get(vertIndex, [0.0, 0.0, 0.0])[jointIndex] + NEGOFFSET) * 100.0)
+    
+    #Check if joints exist and create them if needed
+    for vectorJoint in inJoints:
+        if not mc.objExists(vectorJoint):
+            mc.select(clear=True)
+            mc.joint(name=vectorJoint)
+
+    if inDestObject is None:
+        inDestObject = inObject
+    elif not mc.objExists(inDestObject):
+        inDestObject = duplicateAndClean(inObject, inTargetName=inDestObject, inMuteDeformers=True)
+
+    #Apply the resulting skin
+    tkc.setWeights(pc.PyNode(inDestObject), inInfluences=inJoints, inValues=values, inMode=0, inOpacity=1.0, inNormalize=False)
+
+    return inDestObject
+    
+def shapeVectorsFromSkinData(inObject, inWeights, inShapeTarget=None, inBlendShape=None, inAtValue=1.0, inShapeTargetName="newTarget", inNegativeOffset=None, inJoints=VECTORJOINTS):
+    
+    inBlendShape = inBlendShape or getBsNode(inObject)
+
+    procName = "ShapesFromSkin ({},{})".format(getBSTargetFromIndex(inBlendShape, inShapeTarget), inAtValue)
+
+    #Build vectors from skin values
+    vectors = {}
+
+    nVerts = mc.polyEvaluate(inObject, vertex=True)
+
+    for vertIndex in range(nVerts):
+        weights = [inWeights[(jointIndex * nVerts) + vertIndex] for jointIndex in range(len(inJoints))]
+        if not tkc.listsBarelyEquals(weights, [NEGOFFSET, NEGOFFSET, NEGOFFSET]):
+            vectors[vertIndex] = [(weights[0]/100.0) - NEGOFFSET, (weights[1]/100.0) - NEGOFFSET, (weights[2]/100.0) - NEGOFFSET, 1.0]
+
+        if not 0 in vectors:
+            vectors[0] = [0.0, 0.0, 0.0, 1.0]
+
+    #Create the blendShape node if it does not exist
+    if inBlendShape is None:
+        inBlendShape = mc.blendShape(inObject)[0]
+
+    #Create the shape target node if it does not exist
+    if inShapeTarget is None or getBSTargetFromIndex(inBlendShape, inShapeTarget) is None:
+        inShapeTarget = inShapeTarget or getFirstAvailableIndex(inBlendShape) or 0
+
+        renamings = {}
+        if mc.objExists(inShapeTargetName):
+            renamings[inShapeTargetName] = mc.rename(inShapeTargetName, inShapeTargetName + "_TMP")
+
+        dupe = duplicateAndClean(renamings.get(inObject, inObject), inTargetName=inShapeTargetName, inMuteDeformers=True)
+        if inAtValue != 1.0:
+            mc.blendShape( inBlendShape, edit=True, ib=True, t=(renamings.get(inObject, inObject), inShapeTarget, dupe, inAtValue))
+        else:
+            mc.blendShape( inBlendShape, edit=True, t=(renamings.get(inObject, inObject), inShapeTarget, dupe, 1.0))
+        mc.delete(dupe)
+
+        for origName, newName in renamings.items():
+            mc.rename(newName, origName)
+
+    #Set the vectors
+    setShapeVectors(inShapeTarget, inObj=inObject, inBlendShape=inBlendShape, inAtValue=inAtValue, inVectors=vectors)
+
+def copyBlendShapes(inSource, inDest, inSurfaceAssociation=tkc.SurfaceAssociations.uvSpace, inSmooth=0, inClean=True):
+    """
+    inDest, inSource = mc.ls(sl=True)
+
+    copyBlendShapes(inSource, inDest, inSurfaceAssociation=tkc.SurfaceAssociations.uvSpace, inSmooth=2)#closestPoint/uvSpace
+    """
+
+    global NEGOFFSET
+    NEGOFFSET = 0.0
+
+    bsNode = getBsNode(inSource)
+    destBsNode = mc.blendShape(inDest, name=bsNode.replace(inSource, inDest))[0]
+
+    targetIndices = getBSTargets(bsNode, asIndices=True, includeInBetweens=True)
+
+    shapeTargets = []
+    pb = tkc.TimedProgressBar(len(targetIndices), "Copying {0} targets from {1} to {2}".format(len(targetIndices), inSource, inDest))
+    for targetIndex, atValue in targetIndices:
+        targetName = getBSTargetFromIndex(bsNode, targetIndex).replace(tkc.stripNamespace(inSource), tkc.stripNamespace(inDest))
+        values = getShapeVectors(targetIndex, inObj=inSource, inBlendShape=bsNode, inAtValue=atValue)
+
+        shapeTargets.append(skinFromShapeVectors(inSource, inDestObject=targetName, inVectors=values))
+
+        destNode = pc.PyNode(inDest)
+        targetNode = pc.PyNode(targetName)
+        
+        skinCluster = tkc.getSkinCluster(targetNode)
+        skinCluster.envelope.set(0.0)
+        
+        tkc.gator([destNode], targetNode, inNormalize=False, inSurfaceAssociation=inSurfaceAssociation, InfluenceAssociation=[tkc.InfluenceAssociations.label, tkc.InfluenceAssociations.oneToOne])
+
+        if inSmooth > 0:
+            wapi.smooth(inDest, inSmooth)
+
+        weights = tkc.getWeights(destNode)
+        #remove temp skin
+        tkc.setWeights(destNode)
+
+        shapeVectorsFromSkinData(inDest, weights, inShapeTarget=targetIndex, inAtValue=atValue, inShapeTargetName=targetName)
+
+        if pb.isCancelled():
+            break
+
+        pb.step()
+
+    if inClean:
+        #Joints
+        for vectorJoint in VECTORJOINTS:
+            if mc.objExists(vectorJoint):
+                mc.delete(vectorJoint)
+
+        #Shape targets
+        if len(shapeTargets) > 0:
+            mc.delete(shapeTargets)
+
+    pb.endProgress()
+
+def getShapeEditorSelection(includeInBetweens=False):
+    """ returns all the paths of a shape editor selection : (blendShape node [string], target index [int], target item [float] (value for the target)
+        A selected blendShape node means all its targets are selected
+        A selected target means all its items are selected (if "includeInBetweens" is True)
+    """
+    selBsNodes = mel.eval("getShapeEditorTreeviewSelection(1)")
+    selBsTargets = mel.eval("getShapeEditorTreeviewSelection(4)")
+    selBsIBs = mel.eval("getShapeEditorTreeviewSelection(6)")
+
+    items = []
+    
+    if selBsNodes is None:#Shape editor not even existing
+        return items
+    
+    for selBsNode in selBsNodes:
+        attrs = mc.listAttr("{0}.weight".format(selBsNode), multi=True)
+        
+        for attr in attrs:
+            index = getBSIndexFromTarget(selBsNode, attr)
+            if index == None:
+                tkLogger.warning("Can't get index from target {0} on {1}".format(attr, selBsNode))
+                continue
+            selBsTargets.append(selBsNode + "." + str(index))
+    
+    for selBsTarget in selBsTargets:
+        bs, target = selBsTarget.split(".")
+        items.append( (bs, int(target), 1.0) )
+        
+        if includeInBetweens:
+            attrs = mc.listAttr(bs +".inputTarget[0].inputTargetGroup[{0}].inputTargetItem".format(target), multi=True)
+            for attr in attrs:
+                matchObj = TARGETITEM_REG.match(attr)
+                if matchObj and matchObj.groups(0)[0] != "6000":#this would be the value at 1.0, already added
+                    selBsIBs.append(bs + "." + target + "." + matchObj.groups(0)[0])
+    
+    for selBsIB in selBsIBs:
+        bs, target, itemIndex = selBsIB.split(".")
+        items.append( (bs, int(target), bSItemIndexToTargetValue(int(itemIndex))) )
+
+    return list(set(items))
+
+
+def doShapeAction(inCallable, includeInBetweens=False, inOpacity=1.0, inCareAboutSelection=True, **kwargs):
+    start_time = time.time()
+
+    shapeSel = getShapeEditorSelection(includeInBetweens)
+    shapeSelLength = len(shapeSel)
+
+    if shapeSelLength == 0:
+        tkLogger.warning("Please select at least a shape from the Shape Editor !")
+        return
+
+    inObj = None
+    inComponents = None
+    inMap = None
+
+    if inCareAboutSelection:
+        richSel = tkc.getSoftSelections()
+
+        if len(richSel) > 0:
+            inObj, selComps = richSel[0]
+
+            if not selComps is None:
+                inComponents = list(selComps.keys())
+                inMap = list(selComps.values())
+
+            if inComponents is None:
+                inComponents = range(mc.polyEvaluate(inObj, vertex=True))
+            
+            if inMap is None:
+                inMap = [1.0 for i in inComponents]
+
+    gMainProgressBar = mel.eval('$tmp = $gMainProgressBar')
+
+    mc.progressBar( gMainProgressBar,
+    edit=True,
+    beginProgress=True,
+    isInterruptable=True,
+    status="Executing '{0}' on {1} targets".format(inCallable.__name__, shapeSelLength),
+    maxValue=shapeSelLength)
+
+    outputs = []
+    warnings = []
+    shapeObjs_Data = {}
+
+    for bsNode, bsTarget, targetItem in shapeSel:
+        shapeObj = mc.deformer(bsNode, query=True, geometry=True)[0]
+        consistentSelection = shapeObj == inObj
+
+        if inCareAboutSelection and not consistentSelection:
+            warnings.append("Selected object/components do not match with Shape Editor selection ({0} != {1}), objects selection ignored !".format(inObj, shapeObj))
+            
+            if not shapeObj in shapeObjs_Data:
+                inComponents = range(mc.polyEvaluate(shapeObj, vertex=True))
+                shapeObjs_Data[shapeObj] = (inComponents, [1.0 for i in inComponents])
+
+            inComponents, inMap = shapeObjs_Data[shapeObj]
+
+        objects = inCallable(bsTarget, inObj=shapeObj, inBlendShape=bsNode, inComponents=inComponents, inMap=inMap, inOpacity=inOpacity,  inAtValue=targetItem, **kwargs)
+
+        if not objects is None:
+            outputs.extend(objects)
+
+        if mc.progressBar(gMainProgressBar, query=True, isCancelled=True ):
+            tkLogger.warning(inCallable.__name__ + " cancelled by user")
+            break
+        mc.progressBar(gMainProgressBar, edit=True, step=1)
+
+    mc.progressBar(gMainProgressBar, edit=True, endProgress=True)
+
+    tkLogger.debug("{0} performed on {1} targets in {2:.2f} seconds".format(inCallable.__name__, shapeSelLength, time.time() - start_time))
+
+    if len(outputs) > 0:
+        mc.select(outputs)
+
+    if len(warnings) > 0:
+        tkLogger.warning("\n".join(warnings))
+
+    return outputs
+
+
+OPACITYNAME = 'tkShapeToolsOpacity'
+UINAME = 'tkShapeToolsWindow'
+FACTORNAME = 'tkShapeToolsFactor'
+VECTORNAME = 'tkShapeToolsVector'
+HOMOTHETICNAME = 'tkShapeToolsHomothetic'
+
+def doCopyShapeVector(*args):
+    doShapeAction(copyShapeVector, False) 
+    
+def doPasteShapeVectors(*args):
+    doShapeAction(pasteShapeVectors, False, inOpacity=mc.floatSliderGrp(OPACITYNAME, query=True, value=True))
+
+def doScaleVectors(*args):
+    doShapeAction(scaleVectors, True, inOpacity=mc.floatSliderGrp(OPACITYNAME, query=True, value=True), inScale=(
+        mc.floatFieldGrp(FACTORNAME, query=True, value1=True),
+        mc.floatFieldGrp(FACTORNAME, query=True, value2=True),
+        mc.floatFieldGrp(FACTORNAME, query=True, value3=True),
+         )
+    )
+
+def doSetVectors(*args):
+    doShapeAction(setShapeVectors, False, inOpacity=mc.floatSliderGrp(OPACITYNAME, query=True, value=True), inVectors=(
+        mc.floatFieldGrp(VECTORNAME, query=True, value1=True),
+        mc.floatFieldGrp(VECTORNAME, query=True, value2=True),
+        mc.floatFieldGrp(VECTORNAME, query=True, value3=True),
+        1.0,
+         )
+    )
+
+def doRebuild(*args):
+    doShapeAction(rebuildShape, True, inCareAboutSelection=False)
+
+def doOpenShapeEd(*args):
+    mel.eval("ShapeEditor")
+
+def homotheticChanged(*args):
+    check = mc.checkBox(HOMOTHETICNAME, query=True, value=True)
+
+    if check:
+        value = mc.floatFieldGrp(FACTORNAME, query=True, value1=True)
+        mc.floatFieldGrp(FACTORNAME, edit=True, enable2=False, enable3=False, value2=value, value3=value)
+    else:
+        mc.floatFieldGrp(FACTORNAME, edit=True, enable2=True, enable3=True)
+
+def factorChanged(*args):
+    if mc.checkBox(HOMOTHETICNAME, query=True, value=True):
+        value = args[0]
+        mc.floatFieldGrp(FACTORNAME, edit=True, value2=value, value3=value)
+
+def showShapeTools():
+    if (pc.window(UINAME, q=True, exists=True)):
+        pc.deleteUI(UINAME)
+
+    window = mc.window(UINAME, title='tkShapeTools')
+
+    mc.columnLayout(adjustableColumn=True)
+
+    mc.floatSliderGrp(OPACITYNAME, label='Opacity', field=True, minValue=0.001, maxValue=1.0, value=1.0)
+
+    mc.frameLayout(label="Copy/Paste/Average", collapsable=True)
+    mc.rowLayout(numberOfColumns=2)
+    mc.button(label='Copy', command=doCopyShapeVector)
+    mc.button(label='Paste', command=doPasteShapeVectors)
+    mc.setParent(upLevel=True)
+    mc.setParent(upLevel=True)
+
+    mc.frameLayout(label="Scale", collapsable=True)
+    mc.rowLayout(numberOfColumns=3, adjustableColumn=2 )
+    mc.button(label='Scale', command=doScaleVectors)
+    mc.checkBox(HOMOTHETICNAME, label='Homothetic', value=True, cc=homotheticChanged)
+    mc.floatFieldGrp(FACTORNAME, label='Factor', numberOfFields=3, value1=1.0, value2=1.0, value3=1.0, enable2=False, enable3=False, precision=4, cc=factorChanged )
+    mc.setParent(upLevel=True)
+    mc.setParent(upLevel=True)
+
+    mc.frameLayout(label="Set value", collapsable=True)
+    mc.rowLayout(numberOfColumns=2, adjustableColumn=2)
+    mc.button(label='Set', command=doSetVectors)
+    mc.floatFieldGrp(VECTORNAME, label='Vector', numberOfFields=3, value1=0.0, value2=0.0, value3=0.0, precision=4)
+    mc.setParent(upLevel=True)
+    mc.setParent(upLevel=True)
+
+    mc.frameLayout(label="Misc.", collapsable=True)
+    mc.rowLayout(numberOfColumns=2, adjustableColumn=2)
+    mc.button(label='Rebuild target(s)', command=doRebuild)
+    mc.button(label='Open Shape Editor', command=doOpenShapeEd)
+    mc.setParent(upLevel=True)
+    mc.setParent(upLevel=True)
+
+    mc.showWindow( window )
